@@ -289,6 +289,12 @@ let cAddress = network.getCAddress(publicKey)
 let pAddress = network.getPAddress(publicKey)
 ```
 
+If only the C-chain address is known, the public key can be recovered from the signature of a transaction sent from the address by
+```typescript
+let publicKey = await network.recoverPublicKey(cAddress)
+```
+The transaction is looked up using the block explorer set in the network constants (`api_ExplorerBaseUrl`). The function returns `null` if the address has not sent any C-chain transaction or if it is a contract address.
+
 The information on wallet balance can be obtained by
 ```typescript
 let balance = await network.getBalance(publicKey)

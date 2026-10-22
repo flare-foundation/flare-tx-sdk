@@ -87,6 +87,22 @@ export class Network extends NetworkBased {
   }
 
   /**
+   * Recovers the public key of a C-chain address from the signature of a transaction
+   * sent from the address.
+   * @param cAddress A C-chain address in hexadecimal encoding.
+   * @returns The uncompressed public key in hexadecimal encoding, or null if the address has not
+   * sent any C-chain transaction listed by the block explorer or if it is a contract address.
+   * @remark The transaction is looked up using the block explorer at `api_ExplorerBaseUrl`
+   * of the network constants.
+   */
+  async recoverPublicKey(cAddress: string): Promise<string | null> {
+    if (!Account.isCAddress(cAddress)) {
+      throw new Error(`Invalid C-chain address ${cAddress}`);
+    }
+    return this._cchain.recoverPublicKey(cAddress);
+  }
+
+  /**
    * Returns balance information related the given public key.
    * @param publicKey A public key in hexadecimal encoding.
    * @returns The object of type {@link Balance}.

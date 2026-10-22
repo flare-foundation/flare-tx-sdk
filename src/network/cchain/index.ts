@@ -23,20 +23,59 @@ import { utils as futils } from "@flarenetwork/flarejs";
 import { SafeProxy } from "./contract/safe_proxy";
 import { FdcDataAvailability } from "./fdc/data_availability";
 import { AttestationType, AttestationTypes } from "./fdc/attestation_type";
+import { Explorer } from "./explorer";
+import { ethers, Transaction } from "ethers";
 
 export class CChain extends NetworkBased {
   constructor(network: NetworkCore) {
     super(network);
     this._registry = this._registry = new ContractRegistry(network, network.const.address_FlareContractRegistry);
+    this._explorer = new Explorer(network);
     this.tx = new Transactions(network, this._registry);
   }
 
   tx: Transactions;
 
   private _registry: ContractRegistry;
+  private _explorer: Explorer;
+  private _recoveredPublicKeys: { [cAddress: string]: string } = {};
 
   async getCurrentBlock(): Promise<number> {
     return this._core.ethers.getBlockNumber();
+  }
+
+  async recoverPublicKey(cAddress: string): Promise<string | null> {
+    const address = ethers.getAddress(cAddress);
+    if (this._recoveredPublicKeys[address]) {
+      return this._recoveredPublicKeys[address];
+    }
+    // an account that has never sent a transaction has no signature to recover from
+    const nonce = await this._core.ethers.getTransactionCount(address);
+    if (nonce === 0) {
+      return null;
+    }
+    // contracts have no public key (accounts with EIP-7702 delegation code do)
+    const code = await this._core.ethers.getCode(address);
+    if (code !== "0x" && !code.startsWith("0xef0100")) {
+      return null;
+    }
+    // the node RPC cannot list transactions by address, hence the explorer is used to find one
+    const currentBlock = await this.getCurrentBlock();
+    const txHash = await this._explorer.getLastTxHashSentFrom(address, currentBlock);
+    if (!txHash) {
+      return null;
+    }
+    // the signed transaction is fetched from the node, since explorers may omit fields (e.g., access lists)
+    const txResponse = await this._core.ethers.getTransaction(txHash);
+    if (!txResponse) {
+      throw new Error(`Transaction ${txHash} not found on the node`);
+    }
+    const publicKey = Transaction.from(txResponse).fromPublicKey;
+    if (ethers.computeAddress(publicKey) !== address) {
+      throw new Error(`The public key recovered from transaction ${txHash} does not match the address ${address}`);
+    }
+    this._recoveredPublicKeys[address] = publicKey;
+    return publicKey;
   }
 
   async getBalance(cAddress: string): Promise<bigint> {
