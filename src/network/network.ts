@@ -1217,6 +1217,98 @@ export class Network extends NetworkBased {
   }
 
   /**
+   * Adds auto-renewed validator on the P-chain.
+   * @param wallet An instance of the class implementing the interface {@link Wallet} that contains:
+   * - the function `getPublicKey`, and
+   * - the function `signPTransaction`, `signDigest` or `signEthMessage`.
+   * @param amount The amount in wei to be staked.
+   * @param nodeId The code of the validator's node.
+   * @param period The duration in seconds of a validation period after which the validation is automatically renewed.
+   * @param delegationFee The percentage in base points that corresponds to the fee the validator charges
+   * to delegators.
+   * @param popBLSPublicKey The public key in hexadecimal notation for the proof of possesion of the BLS key.
+   * @param popBLSSignature The signature in hexadecimal notation for the proof of possesion of the BLS key.
+   * @remark The P-chain address of the wallet is set as the owner of validation and delegation rewards,
+   * as well as the validator authority that can update the validator's configuration. Rewards are not auto-compounded.
+   */
+  async addAutoRenewedValidatorOnP(
+    wallet: Wallet,
+    amount: bigint,
+    nodeId: string,
+    period: bigint,
+    delegationFee: bigint,
+    popBLSPublicKey: string,
+    popBLSSignature: string
+  ): Promise<void> {
+    this._shouldBeBigInt("amount", amount);
+    this._shouldBePositiveInteger("amount", amount);
+    this._shouldBeGweiInteger("amount", amount);
+    this._shouldBeBigInt("period", period);
+    this._shouldBePositiveInteger("period", period);
+    this._shouldBeBigInt("delegationFee", delegationFee);
+    if (delegationFee < BigInt(0) || delegationFee > BigInt(10000)) {
+      throw new Error("The parameter delegationFee must be a value between 0 and 10000");
+    }
+    const account = await this._getAccount(wallet);
+    await this._pchain.tx.addAutoRenewedValidatorOnP(
+      wallet,
+      account,
+      amount,
+      nodeId,
+      period,
+      delegationFee,
+      popBLSPublicKey,
+      popBLSSignature
+    );
+  }
+
+  /**
+   * Updates the configuration of an auto-renewed validator on the P-chain.
+   * @param wallet An instance of the class implementing the interface {@link Wallet} that contains:
+   * - the function `getPublicKey`, and
+   * - the function `signPTransaction`, `signDigest` or `signEthMessage`.
+   * @param nodeId The code of the validator's node.
+   * @param period The duration in seconds of the subsequent validation periods. If zero, the validation is not
+   * renewed after the current validation period.
+   * @remark The P-chain address of the wallet must be the validator authority. The share of auto-compounded rewards
+   * is kept unchanged.
+   */
+  async updateAutoRenewedValidatorOnP(wallet: Wallet, nodeId: string, period: bigint): Promise<void> {
+    this._shouldBeBigInt("period", period);
+    this._shouldBeNonnegativeInteger("period", period);
+    const account = await this._getAccount(wallet);
+    const validators = await this._pchain.getValidators();
+    const validator = validators.find((v) => v.nodeId === nodeId);
+    if (!validator) {
+      throw new Error("Validator with the specified node id does not exist");
+    }
+    if (validator.nextPeriod === undefined) {
+      throw new Error("Validator with the specified node id is not auto-renewed");
+    }
+    const authIndex = validator.validatorAuthority?.indexOf(account.pAddress) ?? -1;
+    if (authIndex < 0) {
+      throw new Error("The wallet's P-chain address is not the validator authority");
+    }
+    if (validator.validatorAuthorityThreshold !== 1) {
+      throw new Error("The validator authority requires signatures from multiple addresses");
+    }
+    await this._pchain.tx.updateAutoRenewedValidatorOnP(wallet, account, nodeId, validator.txId, authIndex, period);
+  }
+
+  /**
+   * Removes an auto-renewed validator on the P-chain after the current validation period.
+   * @param wallet An instance of the class implementing the interface {@link Wallet} that contains:
+   * - the function `getPublicKey`, and
+   * - the function `signPTransaction`, `signDigest` or `signEthMessage`.
+   * @param nodeId The code of the validator's node.
+   * @remark The P-chain address of the wallet must be the validator authority. Equivalent to calling
+   * {@link updateAutoRenewedValidatorOnP} with zero period.
+   */
+  async removeAutoRenewedValidatorOnP(wallet: Wallet, nodeId: string): Promise<void> {
+    await this.updateAutoRenewedValidatorOnP(wallet, nodeId, BigInt(0));
+  }
+
+  /**
    * Delegates vote power to FTSO providers on the C-chain.
    * @param wallet An instance of the class implementing the interface {@link Wallet} that contains:
    * - the function `getCAddress` or `getPublicKey`, and

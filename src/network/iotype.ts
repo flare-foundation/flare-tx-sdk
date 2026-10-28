@@ -187,6 +187,9 @@ export type Stake = {
   endTime: bigint; // in seconds from unix
   amount: bigint; // staked amount in weis
   delegationFee?: bigint; // percentage in base points provided if type == `validator`
+  nextPeriod?: bigint; // in seconds, provided if the validator is auto-renewed (0 if not renewed after `endTime`)
+  validatorAuthority?: Array<string>; // P-chain addresses that can update the configuration, provided if the validator is auto-renewed
+  validatorAuthorityThreshold?: number; // number of addresses from `validatorAuthority` required to sign, provided if the validator is auto-renewed
 };
 
 /**

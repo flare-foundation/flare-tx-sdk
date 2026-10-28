@@ -22,6 +22,8 @@ export class TxType {
   static readonly IMPORT_P = "import_p";
   static readonly ADD_DELEGATOR_P = "add_delegator_p";
   static readonly ADD_VALIDATOR_P = "add_validator_p";
+  static readonly ADD_AUTO_RENEWED_VALIDATOR_P = "add_auto_renewed_validator_p";
+  static readonly SET_AUTO_RENEWED_VALIDATOR_P = "set_auto_renewed_validator_p";
 
   static getDescription(type: string): string {
     switch (type) {
@@ -93,6 +95,12 @@ export class TxType {
       }
       case this.ADD_VALIDATOR_P: {
         return "Add validator on the P-chain";
+      }
+      case this.ADD_AUTO_RENEWED_VALIDATOR_P: {
+        return "Add auto-renewed validator on the P-chain";
+      }
+      case this.SET_AUTO_RENEWED_VALIDATOR_P: {
+        return "Update auto-renewed validator on the P-chain";
       }
       default: {
         return "Unkown transaction type";
