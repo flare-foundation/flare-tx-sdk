@@ -116,6 +116,12 @@ export class Constants {
    */
   api_FdcDAKey: string;
 
+  /**
+   * The base url of a C-chain block explorer with an Etherscan compatible API
+   * (used for public key recovery)
+   */
+  api_ExplorerBaseUrl: string;
+
   copy(): Constants {
     return Constants.fromJson(this.toJson());
   }
@@ -148,6 +154,7 @@ export class Constants {
     constants.api_FdcVerifiersBaseUrl = "https://fdc-verifiers-mainnet.flare.network";
     constants.rpc = "https://flare-api.flare.network/ext/bc/C/rpc";
     constants.api_FdcDABaseUrl = "https://flr-data-availability.flare.network";
+    constants.api_ExplorerBaseUrl = "https://flare-explorer.flare.network";
     return constants;
   }
 
@@ -166,6 +173,7 @@ export class Constants {
     constants.rpc = "https://songbird-api.flare.network/ext/bc/C/rpc";
     constants.api_FdcVerifiersBaseUrl = "https://fdc-verifiers-mainnet.flare.network";
     constants.api_FdcDABaseUrl = "https://sgb-data-availability.flare.network";
+    constants.api_ExplorerBaseUrl = "https://songbird-explorer.flare.network";
     return constants;
   }
 
@@ -184,6 +192,7 @@ export class Constants {
     constants.rpc = "https://coston2-api.flare.network/ext/bc/C/rpc";
     constants.api_FdcVerifiersBaseUrl = "https://fdc-verifiers-testnet.flare.network";
     constants.api_FdcDABaseUrl = "https://ctn2-data-availability.flare.network";
+    constants.api_ExplorerBaseUrl = "https://coston2-explorer.flare.network";
     return constants;
   }
 
@@ -202,6 +211,7 @@ export class Constants {
     constants.rpc = "https://coston-api.flare.network/ext/bc/C/rpc";
     constants.api_FdcVerifiersBaseUrl = "https://fdc-verifiers-testnet.flare.network";
     constants.api_FdcDABaseUrl = "https://ctn-data-availability.flare.network";
+    constants.api_ExplorerBaseUrl = "https://coston-explorer.flare.network";
     return constants;
   }
 

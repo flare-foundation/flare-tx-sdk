@@ -289,6 +289,12 @@ let cAddress = network.getCAddress(publicKey)
 let pAddress = network.getPAddress(publicKey)
 ```
 
+If only the C-chain address is known, the public key can be recovered from the signature of a transaction sent from the address by
+```typescript
+let publicKey = await network.recoverPublicKey(cAddress)
+```
+The transaction is looked up using the block explorer set in the network constants (`api_ExplorerBaseUrl`). The function returns `null` if the address has not sent any C-chain transaction or if it is a contract address.
+
 The information on wallet balance can be obtained by
 ```typescript
 let balance = await network.getBalance(publicKey)
@@ -726,6 +732,7 @@ sequenceDiagram
     C->>P: transferToP
     P->>P: delegateOnP
     P->>P: addValidatorOnP
+    P->>P: addAutoRenewedValidatorOnP
     P->>P: transferOnP
     P->>C: transferToC
     P->>B: exportFromP
@@ -773,6 +780,23 @@ where `amount` is the amount to be staked, `nodeId` is the validator code of the
 
 The provided `amount` must not be smaller than `availableOnP` at the time of the call. The function does not attempt to transfer any funds from the C-chain to the P-chain, this must be done manually by invoking the export and import transactions as described previously.
 
+#### Adding an auto-renewed validator on the P-chain
+
+To add a validator on the P-chain whose validation is automatically renewed, use
+```typescript
+await network.addAutoRenewedValidatorOnP(wallet, amount, nodeId, period, delegationFee, popBLSPublicKey, popBLSSignature)
+```
+where `period` is the duration of a validation period in seconds after which the validation is automatically renewed, and the other parameters are the same as for `addValidatorOnP`. The P-chain address of the wallet becomes the owner of the validation and delegation rewards as well as the validator authority. As for `addValidatorOnP`, the function does not attempt to transfer any funds from the C-chain to the P-chain.
+
+The validator authority can update the period of the subsequent validations by
+```typescript
+await network.updateAutoRenewedValidatorOnP(wallet, nodeId, period)
+```
+If `period` is zero, the validation is not renewed after the current validation period and the staked amount is then returned to the P-chain address. The same is achieved by
+```typescript
+await network.removeAutoRenewedValidatorOnP(wallet, nodeId)
+```
+
 #### Reviewing the stakes
 
 The functions for reviewing the current stakes on the P-chain return an array of objects of type [`Stake`](src/network/iotype.ts) and has the following properties:
@@ -783,7 +807,10 @@ The functions for reviewing the current stakes on the P-chain return an array of
 - `startTime` The staking start time in seconds from unix;
 - `endTime` The staking end time in in seconds from unix;
 - `amount` The staked amount in weis;
-- `delegationFee` If stake is of type `validator`, the percentage in base points that determines the validator's fee charged to the delegators.
+- `delegationFee` If stake is of type `validator`, the percentage in base points that determines the validator's fee charged to the delegators;
+- `nextPeriod` If stake is of type `validator` and the validator is auto-renewed, the duration in seconds of the next validation period (zero if the validation is not renewed after `endTime`);
+- `validatorAuthority` If stake is of type `validator` and the validator is auto-renewed, the P-chain addresses that can update the validator's configuration;
+- `validatorAuthorityThreshold` If stake is of type `validator` and the validator is auto-renewed, the number of addresses from `validatorAuthority` required to sign the update of the validator's configuration.
 
 To get the array of all stakes of type `validator`, use
 ```typescript

@@ -114,7 +114,10 @@ export class PChain extends NetworkBased {
         owners = tx.getRewardsOwner();
       } else if (tx instanceof pvmSerial.AddPermissionlessDelegatorTx) {
         owners = tx.getDelegatorRewardsOwner();
-      } else if (tx instanceof pvmSerial.AddPermissionlessValidatorTx) {
+      } else if (
+        tx instanceof pvmSerial.AddPermissionlessValidatorTx ||
+        tx instanceof pvmSerial.AddAutoRenewedValidatorTx
+      ) {
         owners = tx.getValidatorRewardsOwner();
       }
       pAddress = owners.addrs[0].toString(this._core.hrp);
@@ -124,6 +127,24 @@ export class PChain extends NetworkBased {
     const endTime = BigInt(stake.endTime);
     const amount = BigInt(stake.weight) * BigInt(1e9);
     const delegationFee = stake.delegationFee ? Amount.percentages(stake.delegationFee) : undefined;
-    return { txId, type, pAddress, nodeId, startTime, endTime, amount, delegationFee };
+    const nextPeriod = stake.nextPeriod !== undefined ? BigInt(stake.nextPeriod) : undefined;
+    const validatorAuthority = stake.validatorAuthority?.addresses?.map((a: string) =>
+      a.startsWith("P-") ? a.slice(2) : a
+    );
+    const validatorAuthorityThreshold =
+      stake.validatorAuthority?.threshold !== undefined ? Number(stake.validatorAuthority.threshold) : undefined;
+    return {
+      txId,
+      type,
+      pAddress,
+      nodeId,
+      startTime,
+      endTime,
+      amount,
+      delegationFee,
+      nextPeriod,
+      validatorAuthority,
+      validatorAuthorityThreshold,
+    };
   }
 }

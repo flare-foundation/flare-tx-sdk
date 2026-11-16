@@ -124,6 +124,7 @@ export class Transactions extends NetworkBased {
     } else {
       rewardEpochId = proofs.reduce((v, p) => {
         const id = p.body.rewardEpochId;
+        // biome-ignore lint/complexity/useMathMinMax: Math.max does not support bigint
         return id > v ? id : v;
       }, BigInt(0));
     }

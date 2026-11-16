@@ -16,6 +16,7 @@ import { runRNatTests } from "./rnat";
 import { runPollingTests } from "./polling";
 import { runAddValidatorOnPTests } from "./validatorp";
 import { runFdcTests } from "./fdc";
+import { runRecoverPublicKeyTests } from "./recoverPublicKey";
 
 function execute() {
   const TEST_KEYS_FILE = path.join("test", "keys", "keys.txt");
@@ -37,6 +38,7 @@ function execute() {
   runBalanceTests(env);
   runWNatTests(env);
   runTransferCTests(env);
+  runRecoverPublicKeyTests(env);
   runStakingClaimTests(env);
   runFtsoClaimTests(env);
   runFtsoDelegationTests(env);

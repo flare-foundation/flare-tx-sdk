@@ -85,7 +85,7 @@ export class Transactions extends NetworkBased {
     popBLSPublicKey: string,
     popBLSSignature: string
   ): Promise<void> {
-    const unsignedTx = await this._validator.getTx(
+    const unsignedTx = await this._validator.getAddPermissionlessValidatorTx(
       account.pAddress,
       amount,
       nodeId,
@@ -96,6 +96,46 @@ export class Transactions extends NetworkBased {
       popBLSSignature
     );
     await this._signAndSubmitAvaxTx(wallet, account, unsignedTx, TxType.ADD_VALIDATOR_P);
+  }
+
+  async addAutoRenewedValidatorOnP(
+    wallet: Wallet,
+    account: Account,
+    amount: bigint,
+    nodeId: string,
+    period: bigint,
+    delegationFee: bigint,
+    popBLSPublicKey: string,
+    popBLSSignature: string
+  ): Promise<void> {
+    const unsignedTx = await this._validator.getAddAutoRenewedValidatorTx(
+      account.pAddress,
+      amount,
+      nodeId,
+      period,
+      delegationFee,
+      popBLSPublicKey,
+      popBLSSignature
+    );
+    await this._signAndSubmitAvaxTx(wallet, account, unsignedTx, TxType.ADD_AUTO_RENEWED_VALIDATOR_P);
+  }
+
+  async updateAutoRenewedValidatorOnP(
+    wallet: Wallet,
+    account: Account,
+    nodeId: string,
+    validatorTxId: string,
+    authIndex: number,
+    period: bigint
+  ): Promise<void> {
+    const unsignedTx = await this._validator.getSetAutoRenewedValidatorConfigTx(
+      account.pAddress,
+      nodeId,
+      validatorTxId,
+      authIndex,
+      period
+    );
+    await this._signAndSubmitAvaxTx(wallet, account, unsignedTx, TxType.SET_AUTO_RENEWED_VALIDATOR_P);
   }
 
   async getBaseTxFee(): Promise<bigint> {
@@ -109,6 +149,7 @@ export class Transactions extends NetworkBased {
     | pvmSerial.AddValidatorTx
     | pvmSerial.AddPermissionlessDelegatorTx
     | pvmSerial.AddPermissionlessValidatorTx
+    | pvmSerial.AddAutoRenewedValidatorTx
   > {
     const tx = await this._core.flarejs.pvmApi.getTx({ txID: txId });
     const utx = tx.unsignedTx;
@@ -116,7 +157,8 @@ export class Transactions extends NetworkBased {
       | pvmSerial.AddDelegatorTx
       | pvmSerial.AddValidatorTx
       | pvmSerial.AddPermissionlessDelegatorTx
-      | pvmSerial.AddPermissionlessValidatorTx;
+      | pvmSerial.AddPermissionlessValidatorTx
+      | pvmSerial.AddAutoRenewedValidatorTx;
     if (utx._type === TypeSymbols.AddDelegatorTx) {
       stx = utx as pvmSerial.AddDelegatorTx;
     } else if (utx._type === TypeSymbols.AddValidatorTx) {
@@ -125,6 +167,8 @@ export class Transactions extends NetworkBased {
       stx = utx as pvmSerial.AddPermissionlessDelegatorTx;
     } else if (utx._type === TypeSymbols.AddPermissionlessValidatorTx) {
       stx = utx as pvmSerial.AddPermissionlessValidatorTx;
+    } else if (utx._type === TypeSymbols.AddAutoRenewedValidatorTx) {
+      stx = utx as pvmSerial.AddAutoRenewedValidatorTx;
     } else {
       throw new Error(`Transaction ${txId} is of type ${utx._type} (not a stake transaction)`);
     }

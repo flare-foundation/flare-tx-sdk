@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.1.0] - 2026-11-16
+
+### Added
+
+- Method recoverPublicKey recovering the public key of a C-chain address from a transaction sent from the address, which is looked up using the block explorer set in the new network constant api_ExplorerBaseUrl.
+- Methods addAutoRenewedValidatorOnP, updateAutoRenewedValidatorOnP and removeAutoRenewedValidatorOnP for adding an auto-renewed validator, updating its validation period and removing it on the P-chain.
+- Properties nextPeriod, validatorAuthority and validatorAuthorityThreshold of Stake for auto-renewed validators.
+
 ## [2.0.0] - 2026-10-05
 
 ### Added
