@@ -786,7 +786,7 @@ To add a validator on the P-chain whose validation is automatically renewed, use
 ```typescript
 await network.addAutoRenewedValidatorOnP(wallet, amount, nodeId, period, delegationFee, popBLSPublicKey, popBLSSignature)
 ```
-where `period` is the duration of a validation period in seconds after which the validation is automatically renewed, and the other parameters are the same as for `addValidatorOnP`. The P-chain address of the wallet becomes the owner of the validation and delegation rewards as well as the validator authority. Rewards are not auto-compounded, i.e., they are not added to the stake. As for `addValidatorOnP`, the function does not attempt to transfer any funds from the C-chain to the P-chain.
+where `period` is the duration of a validation period in seconds after which the validation is automatically renewed, and the other parameters are the same as for `addValidatorOnP`. The P-chain address of the wallet becomes the owner of the validation and delegation rewards as well as the validator authority. As for `addValidatorOnP`, the function does not attempt to transfer any funds from the C-chain to the P-chain.
 
 The validator authority can update the period of the subsequent validations by
 ```typescript
