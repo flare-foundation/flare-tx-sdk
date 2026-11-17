@@ -434,7 +434,9 @@ export class Transactions extends NetworkBased {
         throw new Error(`Transaction ${txType} with id ${txId} failed`);
       }
     } else {
-      throw new Error(`Transaction ${txType} with id ${txId} not confirmed`);
+      throw new Error(
+        `Transaction ${txType} with id ${txId} not confirmed within timeout and it may still be accepted`
+      );
     }
     return receipt;
   }
@@ -489,23 +491,19 @@ export class Transactions extends NetworkBased {
       }
     }
 
-    let status = "Unknown";
     const start = Date.now();
     while (Date.now() - start < this._core.const.txConfirmationTimeout) {
-      const statusResponse = await this._core.flarejs.evmApi.getAtomicTxStatus(txId);
-      status = statusResponse.status;
-      await Utils.sleep(this._core.const.txConfirmationCheckout);
-      if (status === "Accepted" || status === "Rejected") {
-        if (this._core.afterTxConfirmation) {
-          const txStatus = status === "Accepted";
-          await this._core.afterTxConfirmation({ txType, txId, txStatus });
-        }
-        break;
+      try {
+        await this._core.flarejs.evmApi.getAtomicTx({ txID: txId });
+      } catch {
+        await Utils.sleep(this._core.const.txConfirmationCheckout);
+        continue;
       }
+      if (this._core.afterTxConfirmation) {
+        await this._core.afterTxConfirmation({ txType, txId, txStatus: true });
+      }
+      return true;
     }
-    if (status !== "Accepted") {
-      throw new Error(`Transaction ${txType} with id ${txId} not confirmed (status is ${status})`);
-    }
-    return true;
+    throw new Error(`Transaction ${txType} with id ${txId} not confirmed within timeout and it may still be accepted`);
   }
 }
