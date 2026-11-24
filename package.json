@@ -36,7 +36,7 @@
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.6",
+    "@biomejs/biome": "2.6.8",
     "solc": "0.8.38",
     "tsx": "^4.23.1",
     "typescript": "^7.0.2"
