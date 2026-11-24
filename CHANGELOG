@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.1.1] - 2026-11-17
+
+### Changed
+
+- Timeout errors note that the transaction may still be accepted.
+
+### Fixed
+
+- C-chain export and import confirmation on go-flare v1.15.2 (avax.getAtomicTxStatus removed).
+- P-chain confirmation ends on Dropped and Aborted statuses, with the reason in the error.
+
 ## [2.1.0] - 2026-11-16
 
 ### Added

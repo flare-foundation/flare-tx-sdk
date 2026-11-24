@@ -225,22 +225,30 @@ export class Transactions extends NetworkBased {
       }
     }
 
+    // the final statuses are Committed, Dropped (with a reason) and Aborted;
+    // Processing and Unknown mean the outcome is not known yet
     let status = "Unknown";
+    let reason = "";
     const start = Date.now();
     while (Date.now() - start < this._core.const.txConfirmationTimeout) {
       const statusResponse = await this._core.flarejs.pvmApi.getTxStatus({ txID: txId });
       status = statusResponse.status;
-      await Utils.sleep(this._core.const.txConfirmationCheckout);
-      if (status === "Committed" || status === "Rejected") {
-        if (this._core.afterTxConfirmation) {
-          const txStatus = status === "Committed";
-          await this._core.afterTxConfirmation({ txType, txId, txStatus });
-        }
+      reason = statusResponse.reason ?? "";
+      if (status === "Committed" || status === "Dropped" || status === "Aborted") {
         break;
       }
+      await Utils.sleep(this._core.const.txConfirmationCheckout);
+    }
+    const final = status === "Committed" || status === "Dropped" || status === "Aborted";
+    if (final && this._core.afterTxConfirmation) {
+      await this._core.afterTxConfirmation({ txType, txId, txStatus: status === "Committed" });
     }
     if (status !== "Committed") {
-      throw new Error(`Transaction ${txType} with id ${txId} not confirmed (status is ${status})`);
+      throw new Error(
+        final
+          ? `Transaction ${txType} with id ${txId} failed (status ${status}${reason ? `: ${reason}` : ""})`
+          : `Transaction ${txType} with id ${txId} not confirmed within timeout (status ${status}) and it may still be accepted`
+      );
     }
     return true;
   }
