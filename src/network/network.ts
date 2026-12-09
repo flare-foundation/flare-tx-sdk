@@ -110,9 +110,31 @@ export class Network extends NetworkBased {
    * @param publicKey A public key in hexadecimal encoding.
    * @returns The object of type {@link Balance}.
    */
-  async getBalance(publicKey: string): Promise<Balance> {
-    const cAddress = Account.getCAddress(publicKey);
-    const pAddress = Account.getPAddress(publicKey, this._core.hrp);
+  async getBalance(publicKey: string): Promise<Balance>;
+  /**
+   * Returns balance information related the given pair of addresses.
+   * @param cAddress A C-chain address in hexadecimal encoding.
+   * @param pAddress A P-chain address in bech32 encoding.
+   * @returns The object of type {@link Balance}.
+   * @remarks The addresses are not checked to belong to the same public key.
+   */
+  async getBalance(cAddress: string, pAddress: string): Promise<Balance>;
+  async getBalance(publicKeyOrCAddress: string, pAddressOrNone?: string): Promise<Balance> {
+    let cAddress: string;
+    let pAddress: string;
+    if (pAddressOrNone === undefined) {
+      cAddress = Account.getCAddress(publicKeyOrCAddress);
+      pAddress = Account.getPAddress(publicKeyOrCAddress, this._core.hrp);
+    } else {
+      if (!Account.isCAddress(publicKeyOrCAddress)) {
+        throw new Error(`Invalid C-chain address ${publicKeyOrCAddress}`);
+      }
+      if (!Account.isPAddress(pAddressOrNone, this._core.hrp)) {
+        throw new Error(`Invalid P-chain address ${pAddressOrNone}`);
+      }
+      cAddress = publicKeyOrCAddress;
+      pAddress = Account.normalizePAddress(pAddressOrNone, this._core.hrp);
+    }
 
     const availableOnC = await this._cchain.getBalance(cAddress);
     const availableOnP = await this._pchain.getBalance(pAddress);

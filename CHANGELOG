@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Property txRequestId of all callback objects identifying the signature request.
 - Property unsignedTxHex of BeforeTxSubmission, AfterTxSubmission and AfterTxConfirmation, and properties signedTxHex and txChangedFromRequest of AfterTxSubmission and AfterTxConfirmation.
 - Static method EIP1193Wallet.getSendTransactionParams converting an unsigned C-chain transaction to the fields of an eth_sendTransaction request.
+- Method getBalance for a pair of C-chain and P-chain addresses.
 
 ### Changed
 

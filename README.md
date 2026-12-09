@@ -329,6 +329,14 @@ The information on wallet balance can be obtained by
 ```typescript
 let balance = await network.getBalance(publicKey)
 ```
+or, if the public key is not known, from the C-chain and P-chain addresses by
+```typescript
+let balance = await network.getBalance(cAddress, pAddress)
+```
+Here `cAddress` is a C-chain address in hexadecimal encoding and `pAddress` is a P-chain address of the network in bech32 encoding (with or without the prefix `P-`). An error is thrown if any of the two addresses is not valid. A single input is always considered to be a public key, so an address cannot be given alone.
+
+The two addresses are not checked to belong to the same public key (this cannot be done without the public key). The properties `availableOnC` and `wrappedOnC` described below are those of `cAddress`, and all the other properties are those of `pAddress`.
+
 The resulting object `balance` is of type [`Balance`](src/network/iotype.ts) and has the following properties:
 - `availableOnC` The balance available on the C-chain;
 - `availableOnP` The balance available on the P-chain;
