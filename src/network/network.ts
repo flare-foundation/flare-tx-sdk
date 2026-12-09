@@ -27,9 +27,12 @@ import type {
   SafeSmartAccount,
   Stake,
   StakeLimits,
+  TransactionInfo,
 } from "./iotype";
 import type { FlareContract } from "./contract";
 import { Utils } from "./utils";
+import { AvaxTx } from "./avax";
+import { ethers } from "ethers";
 
 /**
  * The main class used for interaction with the Flare network.
@@ -1380,6 +1383,26 @@ export class Network extends NetworkBased {
    */
   async getCurrentBlockOnC(): Promise<number> {
     return this._cchain.getCurrentBlock();
+  }
+
+  /**
+   * Returns information on a transaction on the C-chain or the P-chain.
+   * @param txId The transaction id: a hexadecimal hash for a C-chain transaction, or a CB58 encoded
+   * id for a P-chain transaction or a C-chain export or import transaction.
+   * @returns The object of type {@link TransactionInfo}, or `null` if the node does not know the transaction.
+   * @remarks The signed transaction provided by the node is checked to have the id `txId`.
+   * C-chain export and import transactions are provided only once accepted, and P-chain transactions only
+   * once committed (the properties `signedTxHex` and `unsignedTxHex` are `null` for other P-chain transactions).
+   * Block information is provided only for C-chain transactions.
+   */
+  async getTransactionInfo(txId: string): Promise<TransactionInfo | null> {
+    if (typeof txId === "string" && ethers.isHexString(txId, 32)) {
+      return this._cchain.tx.getEvmTransactionInfo(txId);
+    } else if (typeof txId === "string" && AvaxTx.isTxId(txId)) {
+      return (await this._pchain.tx.getTransactionInfo(txId)) ?? (await this._cchain.tx.getAtomicTransactionInfo(txId));
+    } else {
+      throw new Error("The parameter txId should be a transaction id in hexadecimal (C-chain) or CB58 encoding");
+    }
   }
 
   /**

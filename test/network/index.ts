@@ -17,6 +17,7 @@ import { runPollingTests } from "./polling";
 import { runAddValidatorOnPTests } from "./validatorp";
 import { runFdcTests } from "./fdc";
 import { runRecoverPublicKeyTests } from "./recoverPublicKey";
+import { runTransactionInfoTests } from "./txinfo";
 
 function execute() {
   const TEST_KEYS_FILE = path.join("test", "keys", "keys.txt");
@@ -50,6 +51,7 @@ function execute() {
   runTransferCPTests(env);
   runDelegationPTests(env);
   runAddValidatorOnPTests(env);
+  runTransactionInfoTests(env);
 }
 
 execute();

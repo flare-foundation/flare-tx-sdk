@@ -1,0 +1,348 @@
+import { describe, it, before, after } from "node:test";
+import assert from "node:assert";
+import { ethers } from "ethers";
+import { utils as futils } from "@flarenetwork/flarejs";
+import type { TestEnvironment } from "./env";
+import type { TestWallet } from "./wallet";
+import {
+  Amount,
+  type AfterTxConfirmation,
+  type AfterTxSubmission,
+  type BeforeTxSignature,
+  type BeforeTxSubmission,
+  Network,
+  type TransactionInfo,
+  TransactionStatus,
+} from "../../src";
+import { AvaxTx } from "../../src/network/avax";
+import type { NetworkCore } from "../../src/network/core";
+
+// the callback data of a transaction request
+type Request = {
+  beforeSignature?: BeforeTxSignature;
+  beforeSubmission?: BeforeTxSubmission;
+  afterSubmission?: AfterTxSubmission;
+  afterConfirmation?: AfterTxConfirmation;
+};
+
+function cb58TxId(signedTxHex: string): string {
+  return futils.base58.encode(futils.addChecksum(ethers.getBytes(ethers.sha256(signedTxHex))));
+}
+
+export function runTransactionInfoTests(env: TestEnvironment): void {
+  describe("Transaction info and callback tests", () => {
+    const network = env.network;
+    // the network internals (for the tests that need them)
+    const core = (network as unknown as { _core: NetworkCore })._core;
+    const wallet = env.getDigestWallet();
+    const testAmount = Amount.nats(1);
+
+    // the value returned by the callback after submission
+    let awaitConfirmation = true;
+    // the function invoked on a signature request (after the transaction is prepared)
+    let onSignatureRequest: (() => Promise<void>) | null = null;
+
+    // the callback data recorded by request id
+    const requests = new Map<string, Request>();
+    const record = (txRequestId: string): Request => {
+      if (!requests.has(txRequestId)) {
+        requests.set(txRequestId, {});
+      }
+      return requests.get(txRequestId);
+    };
+
+    before(() => {
+      network.setBeforeTxSignatureCallback(async (data) => {
+        record(data.txRequestId).beforeSignature = data;
+        if (onSignatureRequest) {
+          await onSignatureRequest();
+        }
+        return true;
+      });
+      network.setBeforeTxSubmissionCallback(async (data) => {
+        record(data.txRequestId).beforeSubmission = data;
+        return true;
+      });
+      network.setAfterTxSubmissionCallback(async (data) => {
+        record(data.txRequestId).afterSubmission = data;
+        return awaitConfirmation;
+      });
+      network.setAfterTxConfirmationCallback(async (data) => {
+        record(data.txRequestId).afterConfirmation = data;
+      });
+    });
+
+    after(() => {
+      network.setBeforeTxSignatureCallback(null);
+      network.setBeforeTxSubmissionCallback(null);
+      network.setAfterTxSubmissionCallback(null);
+      network.setAfterTxConfirmationCallback(null);
+    });
+
+    /**
+     * Executes an action with a single transaction and checks the callback data against each other and
+     * against the transaction info.
+     */
+    async function submitAndGetInfo(
+      action: () => Promise<unknown>,
+      submittedByWallet = false
+    ): Promise<[string, TransactionInfo, Request]> {
+      requests.clear();
+      await action();
+      assert.strictEqual(requests.size, 1, "exactly one transaction should be requested");
+      const [txRequestId, request] = [...requests.entries()][0];
+      const { beforeSignature, beforeSubmission, afterSubmission, afterConfirmation } = request;
+      assert.ok(beforeSignature && afterSubmission && afterConfirmation, "a callback was not invoked");
+      const txId = afterSubmission.txId;
+      const isEvm = txId.startsWith("0x");
+
+      // request id
+      const digest = isEvm
+        ? ethers.keccak256(beforeSignature.unsignedTxHex)
+        : ethers.sha256(beforeSignature.unsignedTxHex);
+      assert.strictEqual(txRequestId, digest, "request id is not the digest of the prepared transaction");
+
+      // before submission
+      if (submittedByWallet) {
+        assert.strictEqual(beforeSubmission, undefined, "callback before submission should not be invoked");
+      } else {
+        assert.strictEqual(beforeSubmission.unsignedTxHex, beforeSignature.unsignedTxHex, "incorrect unsigned tx");
+        assert.strictEqual(beforeSubmission.signedTxHex, afterSubmission.signedTxHex, "incorrect signed tx");
+        assert.strictEqual(beforeSubmission.txId, txId, "incorrect id");
+      }
+
+      // after submission and confirmation
+      for (const data of [afterSubmission, afterConfirmation]) {
+        assert.strictEqual(data.txType, beforeSignature.txType, "incorrect tx type");
+        assert.strictEqual(data.txId, txId, "incorrect id");
+        assert.strictEqual(data.unsignedTxHex, afterSubmission.unsignedTxHex, "incorrect unsigned tx");
+        assert.strictEqual(data.signedTxHex, afterSubmission.signedTxHex, "incorrect signed tx");
+        assert.strictEqual(
+          data.txChangedFromRequest,
+          data.unsignedTxHex !== beforeSignature.unsignedTxHex,
+          "incorrect change flag"
+        );
+      }
+      const signedTxId = isEvm ? ethers.keccak256(afterSubmission.signedTxHex) : cb58TxId(afterSubmission.signedTxHex);
+      assert.strictEqual(signedTxId, txId, "signed transaction does not match the id");
+      assert.strictEqual(afterConfirmation.txStatus, true, "incorrect confirmation status");
+
+      // transaction info
+      const info = await network.getTransactionInfo(txId);
+      assert.notStrictEqual(info, null, "transaction info should be provided");
+      assert.strictEqual(info.status, TransactionStatus.SUCCESS, "incorrect status");
+      assert.strictEqual(info.unsignedTxHex, afterSubmission.unsignedTxHex, "unsigned tx differs from the submitted");
+      assert.strictEqual(info.signedTxHex, afterSubmission.signedTxHex, "signed tx differs from the submitted");
+      return [txId, info, request];
+    }
+
+    function checkBlockOnC(info: TransactionInfo): void {
+      assert.strictEqual(info.chain, "C", "incorrect chain");
+      assert.strictEqual(Number.isInteger(info.blockNumber) && info.blockNumber > 0, true, "incorrect block number");
+      const now = Date.now() / 1000;
+      assert.strictEqual(
+        info.blockTimestamp > now - 3600 && info.blockTimestamp < now + 60,
+        true,
+        "incorrect timestamp"
+      );
+    }
+
+    const transferOnC = (w: TestWallet) => () =>
+      network.transferNative(w, env.getCAddress(1), testAmount / BigInt(100));
+
+    // the internal check of a transaction submitted by the wallet
+    const cchainTransactions = (network as unknown as { _cchain: { tx: unknown } })._cchain.tx;
+    const checkSubmittedEvmTx = (
+      tx: ethers.Transaction,
+      requestedTx: ethers.Transaction,
+      cAddress: string,
+      minNonce: number
+    ): void =>
+      (
+        cchainTransactions as {
+          _checkSubmittedEvmTx(
+            tx: ethers.Transaction,
+            requestedTx: ethers.Transaction,
+            cAddress: string,
+            minNonce: number
+          ): void;
+        }
+      )._checkSubmittedEvmTx(tx, requestedTx, cAddress, minNonce);
+
+    it("C-chain transaction", async () => {
+      const [, info, request] = await submitAndGetInfo(transferOnC(wallet));
+      assert.strictEqual(request.afterSubmission.txChangedFromRequest, false, "transaction should not change");
+      checkBlockOnC(info);
+    });
+
+    it("C-chain transaction submitted by the wallet", async () => {
+      const [, info, request] = await submitAndGetInfo(transferOnC(env.getEvmSubmitWallet()), true);
+      assert.strictEqual(request.afterSubmission.txChangedFromRequest, false, "transaction should not change");
+      checkBlockOnC(info);
+    });
+
+    it("C-chain transaction submitted by the wallet with changed fees", async () => {
+      const changeFees = (tx: ethers.Transaction) => {
+        tx.maxFeePerGas += Amount.gweis(1);
+      };
+      const [, , request] = await submitAndGetInfo(transferOnC(env.getEvmSubmitWallet(changeFees)), true);
+      assert.strictEqual(request.afterSubmission.txChangedFromRequest, true, "transaction should change");
+      const prepared = ethers.Transaction.from(request.beforeSignature.unsignedTxHex);
+      const submitted = ethers.Transaction.from(request.afterSubmission.signedTxHex);
+      assert.strictEqual(submitted.maxFeePerGas, prepared.maxFeePerGas + Amount.gweis(1), "incorrect fee");
+    });
+
+    it("C-chain transaction submitted by the wallet with changed value", async () => {
+      const changeValue = (tx: ethers.Transaction) => {
+        tx.value += BigInt(1);
+      };
+      requests.clear();
+      await assert.rejects(transferOnC(env.getEvmSubmitWallet(changeValue))(), /differs in value/);
+      const [request] = [...requests.values()];
+      assert.strictEqual(request.afterSubmission, undefined, "callback after submission should not be invoked");
+    });
+
+    it("C-chain transaction not submitted by the wallet", async () => {
+      const constants = core.const.copy();
+      constants.txConfirmationTimeout = 2000;
+      const shortTimeoutNetwork = new Network(constants);
+      const w = env.getNonSubmittingEvmSubmitWallet();
+      await assert.rejects(
+        shortTimeoutNetwork.transferNative(w, env.getCAddress(1), testAmount / BigInt(100)),
+        /not found on the node within timeout/
+      );
+    });
+
+    it("C-chain transaction submitted by the wallet with an added authorization list", () => {
+      const sender = ethers.Wallet.createRandom();
+      const to = env.getCAddress(1);
+      const requested = ethers.Transaction.from({ type: 2, chainId: 114, to, gasLimit: 50000 });
+      const authorization = sender.authorizeSync({ address: to, nonce: 0, chainId: 114 });
+      const sign = (tx: ethers.Transaction) => {
+        tx.signature = sender.signingKey.sign(tx.unsignedHash);
+        return tx;
+      };
+      const tx = sign(ethers.Transaction.from({ ...requested.toJSON(), type: 4, authorizationList: [authorization] }));
+      assert.doesNotThrow(() => checkSubmittedEvmTx(sign(requested.clone()), requested, sender.address, 0));
+      assert.throws(() => checkSubmittedEvmTx(tx, requested, sender.address, 0), /differs in authorization list/);
+
+      // an authorization list of the same length with a different authorization
+      const requestedWithList = ethers.Transaction.from({
+        ...tx.toJSON(),
+        authorizationList: [authorization],
+      });
+      const otherAuthorization = sender.authorizeSync({ address: to, nonce: 1, chainId: 114 });
+      const txWithOtherList = sign(
+        ethers.Transaction.from({ ...tx.toJSON(), authorizationList: [otherAuthorization] })
+      );
+      assert.doesNotThrow(() => checkSubmittedEvmTx(tx, requestedWithList, sender.address, 0));
+      assert.throws(
+        () => checkSubmittedEvmTx(txWithOtherList, requestedWithList, sender.address, 0),
+        /differs in authorization list/
+      );
+    });
+
+    it("C-chain transaction submitted before the request", () => {
+      const sender = ethers.Wallet.createRandom();
+      const requested = ethers.Transaction.from({
+        type: 2,
+        chainId: 114,
+        nonce: 5,
+        to: env.getCAddress(1),
+        gasLimit: 21000,
+      });
+      const tx = requested.clone();
+      tx.signature = sender.signingKey.sign(tx.unsignedHash);
+      // the signer had 5 accepted transactions prior to the request
+      assert.doesNotThrow(() => checkSubmittedEvmTx(tx, requested, sender.address, 5));
+      // the signer had 6 accepted transactions prior to the request, so the nonce 5 was already used
+      assert.throws(() => checkSubmittedEvmTx(tx, requested, sender.address, 6), /submitted before the request/);
+    });
+
+    it("C-chain transaction provided by the node without the raw transaction method", async () => {
+      const [txId, info] = await submitAndGetInfo(transferOnC(wallet));
+      const transactions = cchainTransactions as unknown as { _rawEvmTxAvailable: boolean };
+      transactions._rawEvmTxAvailable = false;
+      try {
+        assert.deepStrictEqual(await network.getTransactionInfo(txId), info, "transaction info should be the same");
+      } finally {
+        transactions._rawEvmTxAvailable = true;
+      }
+    });
+
+    it("C-chain transaction while the previous one is pending", async (t) => {
+      // The nonce of the second transaction is determined before its signature request, so if the first
+      // transaction is pending at the signature request, it was pending also when the nonce was determined.
+      // The test is repeated if the first transaction is accepted too soon.
+      let pendingAtRequest = false;
+      for (let attempt = 0; attempt < 5 && !pendingAtRequest; attempt++) {
+        requests.clear();
+        awaitConfirmation = false;
+        try {
+          await transferOnC(wallet)();
+        } finally {
+          awaitConfirmation = true;
+        }
+        const [first] = [...requests.values()];
+        const firstTxId = first.afterSubmission.txId;
+        onSignatureRequest = async () => {
+          const firstInfo = await network.getTransactionInfo(firstTxId);
+          pendingAtRequest = firstInfo?.status === TransactionStatus.PENDING;
+        };
+        let second: Request;
+        try {
+          [, , second] = await submitAndGetInfo(transferOnC(wallet));
+        } finally {
+          onSignatureRequest = null;
+        }
+        const firstTx = ethers.Transaction.from(first.afterSubmission.signedTxHex);
+        const secondTx = ethers.Transaction.from(second.afterSubmission.signedTxHex);
+        assert.strictEqual(secondTx.nonce, firstTx.nonce + 1, "the pending transaction should be taken into account");
+        const firstInfo = await network.getTransactionInfo(firstTxId);
+        assert.strictEqual(firstInfo.status, TransactionStatus.SUCCESS, "the first transaction should be accepted");
+      }
+      if (!pendingAtRequest) {
+        t.skip("the first transaction was always accepted before the second one was prepared");
+      }
+    });
+
+    it("C-chain export transaction", async () => {
+      const [, info] = await submitAndGetInfo(() => network.exportFromC(wallet, testAmount));
+      checkBlockOnC(info);
+    });
+
+    it("P-chain import transaction", async () => {
+      const [txId, info] = await submitAndGetInfo(() => network.importToP(wallet));
+      assert.strictEqual(info.chain, "P", "incorrect chain");
+      assert.strictEqual(info.blockNumber, undefined, "block number should not be provided");
+      assert.strictEqual(info.blockTimestamp, undefined, "block timestamp should not be provided");
+
+      // the signed transaction provided by the node is accepted only for its own id
+      const signedTx = await core.flarejs.pvmApi.getTx({ txID: txId });
+      assert.doesNotThrow(() => AvaxTx.getTxHexes(txId, signedTx));
+      assert.throws(() => AvaxTx.getTxHexes(cb58TxId("0x1234"), signedTx), /instead of/);
+    });
+
+    it("P-chain export transaction", async () => {
+      const balanceOnP = await network.getBalanceOnP(await wallet.getPublicKey());
+      const [, info] = await submitAndGetInfo(() => network.exportFromP(wallet, balanceOnP - Amount.gweis(1e8)));
+      assert.strictEqual(info.chain, "P", "incorrect chain");
+    });
+
+    it("C-chain import transaction", async () => {
+      const [, info] = await submitAndGetInfo(() => network.importToC(wallet));
+      checkBlockOnC(info);
+    });
+
+    it("info of unknown transactions", async () => {
+      assert.strictEqual(await network.getTransactionInfo(ethers.ZeroHash), null);
+      assert.strictEqual(await network.getTransactionInfo(cb58TxId("0x1234")), null);
+    });
+
+    it("info of invalid transaction ids", async () => {
+      await assert.rejects(network.getTransactionInfo("0x1234"), /should be a transaction id/);
+      await assert.rejects(network.getTransactionInfo(`${cb58TxId("0x1234")}x`), /should be a transaction id/);
+      await assert.rejects(network.getTransactionInfo(undefined), /should be a transaction id/);
+    });
+  });
+}

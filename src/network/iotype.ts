@@ -219,3 +219,24 @@ export type SafeSmartAccount = {
   owners: Array<string>;
   threshold: bigint;
 };
+
+/**
+ * The type used for returning information on a transaction
+ */
+export type TransactionInfo = {
+  chain: "C" | "P"; // the chain on which the transaction is executed (C-chain export and import transactions are on the C-chain)
+  unsignedTxHex: string | null; // the unsigned transaction in the hexadecimal encoding (null if the node does not provide the transaction)
+  signedTxHex: string | null; // the signed transaction in the hexadecimal encoding (null if the node does not provide the transaction)
+  status: TransactionStatus; // the transaction status
+  blockNumber?: number; // number of the block that includes the transaction, provided for included C-chain transactions
+  blockTimestamp?: number; // timestamp of the block that includes the transaction in seconds from unix, provided for included C-chain transactions
+};
+
+/**
+ * Transaction statuses
+ */
+export enum TransactionStatus {
+  PENDING = "pending", // submitted but not yet accepted
+  SUCCESS = "success", // accepted and executed successfully
+  FAILED = "failed", // accepted but reverted (C-chain), or aborted or dropped (P-chain)
+}

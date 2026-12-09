@@ -1,23 +1,16 @@
 import type { Wallet } from "../../../wallet";
-import { Account } from "../../account";
+import type { Account } from "../../account";
 import { type NetworkCore, NetworkBased } from "../../core";
 import { TxType } from "../../txtype";
 import { Export } from "./export";
 import { Import } from "./import";
 import { Utils } from "../../utils";
-import { Signature } from "../../sign";
-import { ethers } from "ethers";
-import {
-  messageHashFromUnsignedTx,
-  type pvmSerial,
-  TypeSymbols,
-  type UnsignedTx,
-  utils as futils,
-} from "@flarenetwork/flarejs";
+import { type pvmSerial, TypeSymbols, type UnsignedTx } from "@flarenetwork/flarejs";
 import { Delegator } from "./delegator";
 import { Transfer } from "./transfer";
 import { Validator } from "./validator";
-import { QR } from "../../qrcode";
+import { AvaxTx } from "../../avax";
+import { type TransactionInfo, TransactionStatus } from "../../iotype";
 
 export class Transactions extends NetworkBased {
   constructor(network: NetworkCore) {
@@ -142,6 +135,30 @@ export class Transactions extends NetworkBased {
     return this._core.flarejs.getBaseTxFee();
   }
 
+  async getTransactionInfo(txId: string): Promise<TransactionInfo | null> {
+    const { status } = await this._getTxStatus(txId);
+    let txStatus: TransactionStatus;
+    if (status === "Committed") {
+      txStatus = TransactionStatus.SUCCESS;
+    } else if (status === "Processing") {
+      txStatus = TransactionStatus.PENDING;
+    } else if (status === "Dropped" || status === "Aborted") {
+      txStatus = TransactionStatus.FAILED;
+    } else {
+      return null;
+    }
+    // the node provides only committed transactions
+    let hexes: { signedTxHex: string | null; unsignedTxHex: string | null } = {
+      signedTxHex: null,
+      unsignedTxHex: null,
+    };
+    if (txStatus === TransactionStatus.SUCCESS) {
+      const signedTx = await this._core.flarejs.pvmApi.getTx({ txID: txId });
+      hexes = AvaxTx.getTxHexes(txId, signedTx);
+    }
+    return { chain: "P", ...hexes, status: txStatus };
+  }
+
   async getStakeTx(
     txId: string
   ): Promise<
@@ -181,75 +198,57 @@ export class Transactions extends NetworkBased {
     unsignedTx: UnsignedTx,
     txType: string
   ): Promise<boolean> {
-    const unsignedTxHex = ethers.hexlify(unsignedTx.toBytes());
-
-    if (this._core.beforeTxSignature) {
-      const verificationQRCode = await QR.generateCodeForTxVerification(unsignedTxHex);
-      const proceed = await this._core.beforeTxSignature({ txType, unsignedTxHex, verificationQRCode });
-      if (!proceed) {
-        return false;
-      }
+    const submitted = await AvaxTx.sign(this._core, wallet, account, unsignedTx, txType);
+    if (!submitted) {
+      return false;
     }
+    const { txId } = submitted;
 
-    const digest = ethers.hexlify(messageHashFromUnsignedTx(unsignedTx));
-    const signature = await Signature.signAvaxTx(wallet, unsignedTxHex, digest, account.publicKey);
-
-    const compressedPublicKey = Account.getPublicKey(account.publicKey, true);
-    const coordinates = unsignedTx.getSigIndicesForPubKey(ethers.getBytes(compressedPublicKey));
-    if (coordinates) {
-      const sig = ethers.Signature.from(signature);
-      const sigBytes = ethers.getBytes(ethers.concat([sig.r, sig.s, `0x0${sig.yParity}`]));
-      coordinates.forEach(([index, subIndex]) => {
-        unsignedTx.addSignatureAt(sigBytes, index, subIndex);
-      });
-    }
-    const tx = unsignedTx.getSignedTx().toBytes();
-
-    if (this._core.beforeTxSubmission) {
-      const signedTxHex = ethers.hexlify(tx);
-      const txHash = ethers.sha256(signedTxHex);
-      const txId = futils.base58.encode(futils.addChecksum(ethers.getBytes(txHash)));
-      const proceed = await this._core.beforeTxSubmission({ txType, signedTxHex, txId });
-      if (!proceed) {
-        return false;
-      }
-    }
-
-    const txIssueResponse = await this._core.flarejs.pvmApi.issueTx({ tx: ethers.hexlify(futils.addChecksum(tx)) });
-    const txId = txIssueResponse.txID;
+    const txIssueResponse = await this._core.flarejs.pvmApi.issueTx({
+      tx: AvaxTx.getTxForSubmission(submitted.signedTxHex),
+    });
+    AvaxTx.checkSubmittedTxId(txId, txIssueResponse.txID);
 
     if (this._core.afterTxSubmission) {
-      const proceed = await this._core.afterTxSubmission({ txType, txId });
+      const proceed = await this._core.afterTxSubmission({ ...submitted });
       if (!proceed) {
         return false;
       }
     }
 
-    // the final statuses are Committed, Dropped (with a reason) and Aborted;
-    // Processing and Unknown mean the outcome is not known yet
-    let status = "Unknown";
-    let reason = "";
+    let status: TxStatus = { status: "Unknown", reason: "", final: false };
     const start = Date.now();
     while (Date.now() - start < this._core.const.txConfirmationTimeout) {
-      const statusResponse = await this._core.flarejs.pvmApi.getTxStatus({ txID: txId });
-      status = statusResponse.status;
-      reason = statusResponse.reason ?? "";
-      if (status === "Committed" || status === "Dropped" || status === "Aborted") {
+      status = await this._getTxStatus(txId);
+      if (status.final) {
         break;
       }
       await Utils.sleep(this._core.const.txConfirmationCheckout);
     }
-    const final = status === "Committed" || status === "Dropped" || status === "Aborted";
+    const { final, reason } = status;
     if (final && this._core.afterTxConfirmation) {
-      await this._core.afterTxConfirmation({ txType, txId, txStatus: status === "Committed" });
+      await this._core.afterTxConfirmation({ ...submitted, txStatus: status.status === "Committed" });
     }
-    if (status !== "Committed") {
+    if (status.status !== "Committed") {
       throw new Error(
         final
-          ? `Transaction ${txType} with id ${txId} failed (status ${status}${reason ? `: ${reason}` : ""})`
-          : `Transaction ${txType} with id ${txId} not confirmed within timeout (status ${status}) and it may still be accepted`
+          ? `Transaction ${txType} with id ${txId} failed (status ${status.status}${reason ? `: ${reason}` : ""})`
+          : `Transaction ${txType} with id ${txId} not confirmed within timeout (status ${status.status}) and it may still be accepted`
       );
     }
     return true;
   }
+
+  /**
+   * Returns the status of a P-chain transaction. The final statuses are Committed, Dropped (with a
+   * reason) and Aborted; Processing and Unknown mean that the outcome is not known yet.
+   */
+  private async _getTxStatus(txId: string): Promise<TxStatus> {
+    const response = await this._core.flarejs.pvmApi.getTxStatus({ txID: txId });
+    const status = response.status;
+    const final = status === "Committed" || status === "Dropped" || status === "Aborted";
+    return { status, reason: response.reason ?? "", final };
+  }
 }
+
+type TxStatus = { status: string; reason: string; final: boolean };

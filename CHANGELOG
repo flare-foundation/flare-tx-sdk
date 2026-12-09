@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.2.0] - 2026-12-09
+
+### Added
+
+- Method getTransactionInfo returning the transaction data for the given id.
+- Property txRequestId of all callback objects identifying the signature request.
+- Property unsignedTxHex of BeforeTxSubmission, AfterTxSubmission and AfterTxConfirmation, and properties signedTxHex and txChangedFromRequest of AfterTxSubmission and AfterTxConfirmation.
+- Static method EIP1193Wallet.getSendTransactionParams converting an unsigned C-chain transaction to the fields of an eth_sendTransaction request.
+
+### Changed
+
+- More rigorous check of a C-chain transaction submitted by the wallet's function signAndSubmitCTransaction.
+- The node's id of a submitted P-chain transaction or C-chain export or import transaction is checked to match the transaction.
+- The nonce of a C-chain transaction takes into account the sender's pending transactions.
+- EIP1193Wallet.signAndSubmitCTransaction also submits the transaction type and a nonempty access list, and omits the recipient for contract creation and the fee fields not used by the transaction type.
+
 ## [2.1.1] - 2026-11-17
 
 ### Changed

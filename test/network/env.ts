@@ -5,9 +5,11 @@ import {
   TestEthMessageWallet,
   TestEvmSubmitTransactionWallet,
   TestEvmTransactionWallet,
+  TestModifyingEvmSubmitTransactionWallet,
+  TestNonSubmittingEvmSubmitTransactionWallet,
   type TestWallet,
 } from "./wallet";
-import { SigningKey } from "ethers";
+import { SigningKey, type Transaction } from "ethers";
 
 export class TestEnvironment {
   constructor(network: Network, privateKeys: Array<string>) {
@@ -21,6 +23,16 @@ export class TestEnvironment {
 
   getDigestWallet(keyIndex?: number): TestDigestWallet {
     return new TestDigestWallet(this._privateKeys[keyIndex ?? 0]);
+  }
+
+  getEvmSubmitWallet(modify?: (tx: Transaction) => void, keyIndex?: number): TestWallet {
+    return modify
+      ? new TestModifyingEvmSubmitTransactionWallet(this._key(keyIndex), modify)
+      : new TestEvmSubmitTransactionWallet(this._key(keyIndex));
+  }
+
+  getNonSubmittingEvmSubmitWallet(keyIndex?: number): TestWallet {
+    return new TestNonSubmittingEvmSubmitTransactionWallet(this._key(keyIndex));
   }
 
   getEvmWallets(keyIndex?: number): Array<TestWallet> {

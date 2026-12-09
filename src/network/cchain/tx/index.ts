@@ -7,20 +7,26 @@ import { Utils } from "../../utils";
 import { TxType } from "../../txtype";
 import type { Wallet } from "../../../wallet";
 import { ethers, Transaction as EvmTx, type TransactionReceipt } from "ethers";
-import { type EVMUnsignedTx as AvaxTx, messageHashFromUnsignedTx, utils as futils } from "@flarenetwork/flarejs";
+import type { EVMUnsignedTx, evm } from "@flarenetwork/flarejs";
 import type { ContractRegistry } from "../contract/registry";
 import { GenericContract } from "../contract/generic";
 import { Constants } from "../../constants";
-import type {
-  FtsoRewardClaimWithProof,
-  FoundationProposalSupport,
-  FdcSourceNetwork,
-  FdcAttestationRequest,
+import {
+  type FtsoRewardClaimWithProof,
+  type FoundationProposalSupport,
+  type FdcSourceNetwork,
+  type FdcAttestationRequest,
+  type TransactionInfo,
+  TransactionStatus,
 } from "../../iotype";
 import { SafeProxyFactory } from "../contract/safe_proxy_factory";
 import { Evm } from "./evm";
 import { FdcVerifiers } from "../fdc/verifiers";
 import { QR } from "../../qrcode";
+import { AvaxTx } from "../../avax";
+
+// the interval in milliseconds for checking if a transaction submitted by the wallet is known to the node
+const SUBMITTED_TX_CHECKOUT = 250;
 
 export class Transactions extends NetworkBased {
   constructor(network: NetworkCore, registry: ContractRegistry) {
@@ -32,6 +38,8 @@ export class Transactions extends NetworkBased {
   }
 
   private _registry: ContractRegistry;
+  // false once the node is found not to provide the method `eth_getRawTransactionByHash`
+  private _rawEvmTxAvailable = true;
   private _evm: Evm;
   private _export: Export;
   private _import: Import;
@@ -354,6 +362,44 @@ export class Transactions extends NetworkBased {
     return this._signAndSubmitAvaxTx(wallet, account, unsignedTx, TxType.IMPORT_C);
   }
 
+  async getEvmTransactionInfo(txId: string): Promise<TransactionInfo | null> {
+    const tx = await this._getSignedEvmTx(txId);
+    if (!tx) {
+      return null;
+    }
+    const info: TransactionInfo = {
+      chain: "C",
+      unsignedTxHex: tx.unsignedSerialized,
+      signedTxHex: tx.serialized,
+      status: TransactionStatus.PENDING,
+    };
+    const receipt = await this._core.ethers.getTransactionReceipt(txId);
+    if (receipt) {
+      info.status = receipt.status === 1 ? TransactionStatus.SUCCESS : TransactionStatus.FAILED;
+      info.blockNumber = receipt.blockNumber;
+      info.blockTimestamp = await this._getBlockTimestamp(receipt.blockHash);
+    }
+    return info;
+  }
+
+  async getAtomicTransactionInfo(txId: string): Promise<TransactionInfo | null> {
+    const response = await this._getAtomicTx(txId);
+    if (!response) {
+      return null;
+    }
+    if (response.blockHeight === undefined || response.blockHeight === null) {
+      return { chain: "C", ...AvaxTx.getTxHexes(txId, response.tx), status: TransactionStatus.PENDING };
+    }
+    const blockNumber = Number(response.blockHeight);
+    return {
+      chain: "C",
+      ...AvaxTx.getTxHexes(txId, response.tx),
+      status: TransactionStatus.SUCCESS,
+      blockNumber,
+      blockTimestamp: await this._getBlockTimestamp(blockNumber),
+    };
+  }
+
   async getBaseFee(): Promise<bigint> {
     const feeData = await this._core.ethers.getFeeData();
     const gasPrice = feeData.gasPrice ?? this._core.const.evmBaseFee;
@@ -369,123 +415,243 @@ export class Transactions extends NetworkBased {
     txType: string
   ): Promise<TransactionReceipt | null> {
     const unsignedTxHex = unsignedTx.unsignedSerialized;
+    const txRequestId = unsignedTx.unsignedHash;
 
     if (this._core.beforeTxSignature) {
       const verificationQRCode = await QR.generateCodeForTxVerification(unsignedTxHex);
-      const proceed = await this._core.beforeTxSignature({ txType, unsignedTxHex, verificationQRCode });
+      const proceed = await this._core.beforeTxSignature({ txType, txRequestId, unsignedTxHex, verificationQRCode });
       if (!proceed) {
         return null;
       }
     }
 
-    let txId: string;
-    const submittedByWallet = !!wallet.signAndSubmitCTransaction;
-    if (submittedByWallet) {
-      txId = await wallet.signAndSubmitCTransaction(unsignedTxHex);
-      if (!ethers.isHexString(txId) || ethers.dataLength(txId) !== 32) {
+    // the signed transaction that is submitted to the network
+    let tx: EvmTx;
+    // the time until which the transaction is to be confirmed
+    let deadline: number;
+    if (wallet.signAndSubmitCTransaction) {
+      // the number of the signer's accepted transactions prior to the request, which is the lowest
+      // nonce that a transaction submitted for this request can have
+      const minNonce = await this._core.ethers.getTransactionCount(cAddress, "latest");
+      const txId = await wallet.signAndSubmitCTransaction(unsignedTxHex);
+      if (!ethers.isHexString(txId, 32)) {
         throw new Error(`The function 'signAndSubmitCTransaction' returned an invalid transaction id (${txId})`);
       }
+      deadline = Date.now() + this._core.const.txConfirmationTimeout;
+      tx = await this._waitForSubmittedEvmTx(txId, txType, deadline);
+      this._checkSubmittedEvmTx(tx, unsignedTx, cAddress, minNonce);
     } else {
-      const digest = unsignedTx.unsignedHash;
-      const signature = await Signature.signEvmTx(wallet, unsignedTxHex, digest, cAddress);
-
-      const tx = EvmTx.from({ signature, ...unsignedTx.toJSON() });
+      const signature = await Signature.signEvmTx(wallet, unsignedTxHex, txRequestId, cAddress);
+      tx = EvmTx.from({ signature, ...unsignedTx.toJSON() });
 
       if (this._core.beforeTxSubmission) {
         const signedTxHex = tx.serialized;
-        const proceed = await this._core.beforeTxSubmission({ txType, signedTxHex, txId: tx.hash });
+        const proceed = await this._core.beforeTxSubmission({
+          txType,
+          txRequestId,
+          unsignedTxHex,
+          signedTxHex,
+          txId: tx.hash,
+        });
         if (!proceed) {
           return null;
         }
       }
 
       await this._core.ethers.broadcastTransaction(tx.serialized);
-      txId = tx.hash;
+      deadline = Date.now() + this._core.const.txConfirmationTimeout;
     }
 
+    const txId = tx.hash;
+    const submitted = {
+      txType,
+      txRequestId,
+      unsignedTxHex: tx.unsignedSerialized,
+      signedTxHex: tx.serialized,
+      txId,
+      txChangedFromRequest: tx.unsignedSerialized !== unsignedTxHex,
+    };
+
     if (this._core.afterTxSubmission) {
-      const proceed = await this._core.afterTxSubmission({ txType, txId });
+      // the time spent in the callback does not count towards the timeout
+      const callbackStart = Date.now();
+      const proceed = await this._core.afterTxSubmission({ ...submitted });
       if (!proceed) {
         return null;
       }
+      deadline += Date.now() - callbackStart;
     }
 
-    let receipt: TransactionReceipt | null;
+    // the receipt is checked at least once, also if the deadline has already passed
+    let receipt: TransactionReceipt | null = null;
+    let receiptError: unknown;
     try {
-      receipt = await this._core.ethers.waitForTransaction(txId, null, this._core.const.txConfirmationTimeout);
+      receipt = await this._core.ethers.getTransactionReceipt(txId);
     } catch (e) {
-      if (ethers.isError(e, "TIMEOUT")) {
-        receipt = null;
-      } else {
-        throw e;
-      }
+      // since the transaction is already submitted, an error of the node (e.g., a temporary failure)
+      // does not stop the waiting, unless there is no time left
+      receiptError = e;
     }
-    if (receipt) {
-      if (submittedByWallet && (receipt.from !== cAddress || (receipt.to ?? null) !== (unsignedTx.to ?? null))) {
-        throw new Error(
-          `The transaction ${txId} returned by 'signAndSubmitCTransaction' does not match the requested transaction`
-        );
+    const remaining = deadline - Date.now();
+    if (!receipt && remaining > 0) {
+      try {
+        receipt = await this._core.ethers.waitForTransaction(txId, null, remaining);
+      } catch (e) {
+        if (!ethers.isError(e, "TIMEOUT")) {
+          throw e;
+        }
       }
-      const txStatus = receipt.status === 1;
-      if (this._core.afterTxConfirmation) {
-        await this._core.afterTxConfirmation({ txType, txId, txStatus });
-      }
-      if (!txStatus) {
-        throw new Error(`Transaction ${txType} with id ${txId} failed`);
-      }
-    } else {
+    } else if (receiptError) {
+      throw receiptError;
+    }
+    if (!receipt) {
       throw new Error(
         `Transaction ${txType} with id ${txId} not confirmed within timeout and it may still be accepted`
       );
     }
+    const txStatus = receipt.status === 1;
+    if (this._core.afterTxConfirmation) {
+      await this._core.afterTxConfirmation({ ...submitted, txStatus });
+    }
+    if (!txStatus) {
+      throw new Error(`Transaction ${txType} with id ${txId} failed`);
+    }
     return receipt;
+  }
+
+  /**
+   * Waits until the transaction submitted by the wallet is known to the node and returns it.
+   * Since the transaction is already submitted, an error of the node (e.g., a temporary failure)
+   * does not stop the waiting.
+   */
+  private async _waitForSubmittedEvmTx(txId: string, txType: string, deadline: number): Promise<EvmTx> {
+    while (true) {
+      let error: unknown;
+      try {
+        const tx = await this._getSignedEvmTx(txId);
+        if (tx) {
+          return tx;
+        }
+      } catch (e) {
+        error = e;
+      }
+      if (Date.now() >= deadline) {
+        const reason = error ? ` (${error instanceof Error ? error.message : String(error)})` : "";
+        throw new Error(
+          `Transaction ${txType} with id ${txId} returned by 'signAndSubmitCTransaction' not found on the node within timeout and it may still be accepted${reason}`
+        );
+      }
+      await Utils.sleep(SUBMITTED_TX_CHECKOUT);
+    }
+  }
+
+  /**
+   * Checks that the transaction submitted by the wallet is the requested transaction. The wallet may change
+   * the nonce, the gas limit, the fees, the transaction type and the access list, but not the other properties,
+   * and it may not add or change an authorization list (EIP-7702). The nonce must be at least `minNonce`
+   * (the number of the signer's accepted transactions prior to the request), since a transaction with
+   * a lower nonce was submitted before the request.
+   */
+  private _checkSubmittedEvmTx(tx: EvmTx, requestedTx: EvmTx, cAddress: string, minNonce: number): void {
+    const differences: string[] = [];
+    if (tx.chainId !== requestedTx.chainId) {
+      differences.push("chain id");
+    }
+    if (tx.from !== cAddress) {
+      differences.push("signer");
+    }
+    if ((tx.to ?? null) !== (requestedTx.to ?? null)) {
+      differences.push("recipient");
+    }
+    if (tx.value !== requestedTx.value) {
+      differences.push("value");
+    }
+    if (tx.data.toLowerCase() !== requestedTx.data.toLowerCase()) {
+      differences.push("data");
+    }
+    if (this._encodeAuthorizations(tx) !== this._encodeAuthorizations(requestedTx)) {
+      differences.push("authorization list");
+    }
+    if (differences.length > 0) {
+      throw new Error(
+        `The transaction ${tx.hash} submitted by 'signAndSubmitCTransaction' does not match the requested transaction (it differs in ${differences.join(", ")})`
+      );
+    }
+    if (tx.nonce < minNonce) {
+      throw new Error(
+        `The transaction ${tx.hash} returned by 'signAndSubmitCTransaction' was submitted before the request (its nonce ${tx.nonce} is lower than ${minNonce})`
+      );
+    }
+  }
+
+  private _encodeAuthorizations(tx: EvmTx): string {
+    return (tx.authorizationList ?? [])
+      .map((a) => [a.address.toLowerCase(), a.chainId, a.nonce, a.signature.serialized].join(":"))
+      .join(",");
+  }
+
+  /**
+   * Returns the signed C-chain transaction with the given id, or `null` if the node does not know it.
+   * The transaction is obtained by `eth_getRawTransactionByHash`, and by the standard method
+   * `eth_getTransactionByHash` if the node does not provide the former.
+   */
+  private async _getSignedEvmTx(txId: string): Promise<EvmTx | null> {
+    let tx: EvmTx | null = null;
+    if (this._rawEvmTxAvailable) {
+      try {
+        tx = await this._getSignedEvmTxFromRaw(txId);
+      } catch {
+        // an error of the standard method is thrown
+        tx = await this._getSignedEvmTxFromFields(txId);
+        // the standard method works, so the other one is not used anymore
+        this._rawEvmTxAvailable = false;
+      }
+    } else {
+      tx = await this._getSignedEvmTxFromFields(txId);
+    }
+    if (tx && tx.hash !== txId.toLowerCase()) {
+      throw new Error(`The transaction returned by the node has id ${tx.hash} instead of ${txId}`);
+    }
+    return tx;
+  }
+
+  private async _getSignedEvmTxFromRaw(txId: string): Promise<EvmTx | null> {
+    const signedTxHex: string | null = await this._core.ethers.send("eth_getRawTransactionByHash", [txId]);
+    if (!signedTxHex || signedTxHex === "0x") {
+      return null;
+    }
+    return EvmTx.from(signedTxHex);
+  }
+
+  private async _getSignedEvmTxFromFields(txId: string): Promise<EvmTx | null> {
+    const response = await this._core.ethers.getTransaction(txId);
+    if (!response) {
+      return null;
+    }
+    // the transaction is built from the signed fields only (its id is checked by the caller)
+    const { hash: _hash, from: _from, ...fields } = response;
+    return EvmTx.from(fields);
   }
 
   private async _signAndSubmitAvaxTx(
     wallet: Wallet,
     account: Account,
-    unsignedTx: AvaxTx,
+    unsignedTx: EVMUnsignedTx,
     txType: string
   ): Promise<boolean> {
-    const unsignedTxHex = ethers.hexlify(unsignedTx.toBytes());
-
-    if (this._core.beforeTxSignature) {
-      const verificationQRCode = await QR.generateCodeForTxVerification(unsignedTxHex);
-      const proceed = await this._core.beforeTxSignature({ txType, unsignedTxHex, verificationQRCode });
-      if (!proceed) {
-        return false;
-      }
+    const submitted = await AvaxTx.sign(this._core, wallet, account, unsignedTx, txType);
+    if (!submitted) {
+      return false;
     }
+    const { txId } = submitted;
 
-    const digest = ethers.hexlify(messageHashFromUnsignedTx(unsignedTx));
-    const signature = await Signature.signAvaxTx(wallet, unsignedTxHex, digest, account.publicKey);
-
-    const compressedPublicKey = Account.getPublicKey(account.publicKey, true);
-    const coordinates = unsignedTx.getSigIndicesForPubKey(ethers.getBytes(compressedPublicKey));
-    if (coordinates) {
-      const sig = ethers.Signature.from(signature);
-      const sigBytes = ethers.getBytes(ethers.concat([sig.r, sig.s, `0x0${sig.yParity}`]));
-      coordinates.forEach(([index, subIndex]) => {
-        unsignedTx.addSignatureAt(sigBytes, index, subIndex);
-      });
-    }
-    const tx = unsignedTx.getSignedTx().toBytes();
-
-    if (this._core.beforeTxSubmission) {
-      const signedTxHex = ethers.hexlify(tx);
-      const txHash = ethers.sha256(signedTxHex);
-      const txId = futils.base58.encode(futils.addChecksum(ethers.getBytes(txHash)));
-      const proceed = await this._core.beforeTxSubmission({ txType, signedTxHex, txId });
-      if (!proceed) {
-        return false;
-      }
-    }
-
-    const txIssueResponse = await this._core.flarejs.evmApi.issueTx({ tx: ethers.hexlify(futils.addChecksum(tx)) });
-    const txId = txIssueResponse.txID;
+    const txIssueResponse = await this._core.flarejs.evmApi.issueTx({
+      tx: AvaxTx.getTxForSubmission(submitted.signedTxHex),
+    });
+    AvaxTx.checkSubmittedTxId(txId, txIssueResponse.txID);
 
     if (this._core.afterTxSubmission) {
-      const proceed = await this._core.afterTxSubmission({ txType, txId });
+      const proceed = await this._core.afterTxSubmission({ ...submitted });
       if (!proceed) {
         return false;
       }
@@ -493,17 +659,46 @@ export class Transactions extends NetworkBased {
 
     const start = Date.now();
     while (Date.now() - start < this._core.const.txConfirmationTimeout) {
+      let response: evm.GetAtomicTxResponse | null = null;
       try {
-        await this._core.flarejs.evmApi.getAtomicTx({ txID: txId });
+        response = await this._getAtomicTx(txId);
       } catch {
+        // since the transaction is already submitted, an error of the node (e.g., a temporary
+        // failure) does not stop the waiting
+      }
+      if (!response || response.blockHeight === undefined || response.blockHeight === null) {
         await Utils.sleep(this._core.const.txConfirmationCheckout);
         continue;
       }
       if (this._core.afterTxConfirmation) {
-        await this._core.afterTxConfirmation({ txType, txId, txStatus: true });
+        await this._core.afterTxConfirmation({ ...submitted, txStatus: true });
       }
       return true;
     }
     throw new Error(`Transaction ${txType} with id ${txId} not confirmed within timeout and it may still be accepted`);
+  }
+
+  /**
+   * Returns the export or import transaction with the given id, or `null` if the node does not know it.
+   * The node currently provides only accepted transactions (with the block height), and since go-flare
+   * v1.15.2 no status of pending transactions.
+   */
+  private async _getAtomicTx(txId: string): Promise<evm.GetAtomicTxResponse | null> {
+    try {
+      return await this._core.flarejs.evmApi.getAtomicTx({ txID: txId });
+    } catch (e) {
+      if (e instanceof Error && e.message.includes("not found")) {
+        return null;
+      }
+      throw e;
+    }
+  }
+
+  private async _getBlockTimestamp(blockTag: string | number): Promise<number> {
+    const block = await this._core.ethers.getBlock(blockTag);
+    if (!block) {
+      throw new Error(`Block ${blockTag} not found on the node`);
+    }
+    return block.timestamp;
   }
 }
