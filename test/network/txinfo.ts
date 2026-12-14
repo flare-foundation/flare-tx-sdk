@@ -268,6 +268,27 @@ export function runTransactionInfoTests(env: TestEnvironment): void {
       assert.throws(() => checkSubmittedEvmTx(tx, requested, sender.address, 6), /submitted before the request/);
     });
 
+    it("C-chain transaction submitted by the wallet with another id on the node", async (t) => {
+      const sender = ethers.Wallet.createRandom();
+      const other = ethers.Transaction.from({ type: 2, chainId: 114, to: env.getCAddress(1), gasLimit: 21000 });
+      other.signature = sender.signingKey.sign(other.unsignedHash);
+      // the node provides the other transaction for the id returned by the wallet
+      t.mock.method(core.ethers, "send", async () => other.serialized);
+      const waitForSubmittedEvmTx = (txId: string, deadline: number): Promise<ethers.Transaction> =>
+        (
+          cchainTransactions as {
+            _waitForSubmittedEvmTx(txId: string, txType: string, deadline: number): Promise<ethers.Transaction>;
+          }
+        )._waitForSubmittedEvmTx(txId, "test", deadline);
+      const txId = ethers.keccak256("0x1234");
+      const mismatch = /^Error: The transaction returned by the node has id 0x[0-9a-f]{64} instead of 0x[0-9a-f]{64}$/;
+      const start = Date.now();
+      // the mismatch is reported at once, not as a transaction not found within the timeout
+      await assert.rejects(waitForSubmittedEvmTx(txId, start + 5000), mismatch);
+      assert.ok(Date.now() - start < 1000, "the mismatch should not be retried");
+      await assert.rejects(network.getTransactionInfo(txId), mismatch);
+    });
+
     it("C-chain transaction provided by the node without the raw transaction method", async () => {
       const [txId, info] = await submitAndGetInfo(transferOnC(wallet));
       const transactions = cchainTransactions as unknown as { _rawEvmTxAvailable: boolean };

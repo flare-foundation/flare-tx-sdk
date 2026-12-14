@@ -522,18 +522,21 @@ export class Transactions extends NetworkBased {
   /**
    * Waits until the transaction submitted by the wallet is known to the node and returns it.
    * Since the transaction is already submitted, an error of the node (e.g., a temporary failure)
-   * does not stop the waiting.
+   * does not stop the waiting, but a transaction with another id does.
    */
   private async _waitForSubmittedEvmTx(txId: string, txType: string, deadline: number): Promise<EvmTx> {
     while (true) {
+      let tx: EvmTx | null = null;
       let error: unknown;
       try {
-        const tx = await this._getSignedEvmTx(txId);
-        if (tx) {
-          return tx;
-        }
+        tx = await this._fetchSignedEvmTx(txId);
       } catch (e) {
         error = e;
+      }
+      if (tx) {
+        // checked outside of the waiting, since another id is not a temporary failure
+        this._checkEvmTxId(tx, txId);
+        return tx;
       }
       if (Date.now() >= deadline) {
         const reason = error ? ` (${error instanceof Error ? error.message : String(error)})` : "";
@@ -592,27 +595,40 @@ export class Transactions extends NetworkBased {
 
   /**
    * Returns the signed C-chain transaction with the given id, or `null` if the node does not know it.
-   * The transaction is obtained by `eth_getRawTransactionByHash`, and by the standard method
-   * `eth_getTransactionByHash` if the node does not provide the former.
    */
   private async _getSignedEvmTx(txId: string): Promise<EvmTx | null> {
-    let tx: EvmTx | null = null;
-    if (this._rawEvmTxAvailable) {
-      try {
-        tx = await this._getSignedEvmTxFromRaw(txId);
-      } catch {
-        // an error of the standard method is thrown
-        tx = await this._getSignedEvmTxFromFields(txId);
-        // the standard method works, so the other one is not used anymore
-        this._rawEvmTxAvailable = false;
-      }
-    } else {
-      tx = await this._getSignedEvmTxFromFields(txId);
-    }
-    if (tx && tx.hash !== txId.toLowerCase()) {
-      throw new Error(`The transaction returned by the node has id ${tx.hash} instead of ${txId}`);
+    const tx = await this._fetchSignedEvmTx(txId);
+    if (tx) {
+      this._checkEvmTxId(tx, txId);
     }
     return tx;
+  }
+
+  /**
+   * Returns the signed C-chain transaction that the node provides for the given id (not checked to have
+   * this id), or `null` if the node does not know it. The transaction is obtained by
+   * `eth_getRawTransactionByHash`, and by the standard method `eth_getTransactionByHash` if the node does
+   * not provide the former.
+   */
+  private async _fetchSignedEvmTx(txId: string): Promise<EvmTx | null> {
+    if (this._rawEvmTxAvailable) {
+      try {
+        return await this._getSignedEvmTxFromRaw(txId);
+      } catch {
+        // an error of the standard method is thrown
+        const tx = await this._getSignedEvmTxFromFields(txId);
+        // the standard method works, so the other one is not used anymore
+        this._rawEvmTxAvailable = false;
+        return tx;
+      }
+    }
+    return this._getSignedEvmTxFromFields(txId);
+  }
+
+  private _checkEvmTxId(tx: EvmTx, txId: string): void {
+    if (tx.hash !== txId.toLowerCase()) {
+      throw new Error(`The transaction returned by the node has id ${tx.hash} instead of ${txId}`);
+    }
   }
 
   private async _getSignedEvmTxFromRaw(txId: string): Promise<EvmTx | null> {
