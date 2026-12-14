@@ -33,8 +33,7 @@ export class Transactions extends NetworkBased {
     if (amount !== undefined && amount !== null) {
       unsignedTx = await this._transfer.getTx(account.pAddress, recipient, amount);
     } else {
-      const response = await this._core.flarejs.pvmApi.getBalance({ addresses: [`P-${account.pAddress}`] });
-      const balance = response.balance * BigInt(1e9);
+      const balance = await this._core.flarejs.getPBalance(account.pAddress);
       const fee = this._core.const.pvmAllocatedFee;
       const amountToTransfer = balance - fee;
       if (amountToTransfer <= BigInt(0)) {

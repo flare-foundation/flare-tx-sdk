@@ -13,8 +13,7 @@ export class PChain extends NetworkBased {
   tx: Transactions;
 
   async getBalance(pAddress: string): Promise<bigint> {
-    const response = await this._core.flarejs.pvmApi.getBalance({ addresses: [`P-${pAddress}`] });
-    return response.balance * BigInt(1e9);
+    return this._core.flarejs.getPBalance(pAddress);
   }
 
   async getBalanceNotImportedToP(pAddress: string): Promise<bigint> {

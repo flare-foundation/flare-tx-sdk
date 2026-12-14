@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The node's id of a submitted P-chain transaction or C-chain export or import transaction is checked to match the transaction.
 - The nonce of a C-chain transaction takes into account the sender's pending transactions.
 - EIP1193Wallet.signAndSubmitCTransaction also submits the transaction type and a nonempty access list, and omits the recipient for contract creation and the fee fields not used by the transaction type.
+- The P-chain balance is computed from the unspent outputs.
 
 ## [2.1.1] - 2026-11-17
 

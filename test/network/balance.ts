@@ -1,6 +1,18 @@
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert";
+import {
+  avaxSerial,
+  BigIntPr,
+  Id,
+  Int,
+  OutputOwners,
+  pvmSerial,
+  TransferOutput,
+  Utxo,
+  utils as futils,
+} from "@flarenetwork/flarejs";
 import { type Balance, Network } from "../../src";
+import type { NetworkCore } from "../../src/network/core";
 import type { TestEnvironment } from "./env";
 
 export function runBalanceTests(env: TestEnvironment): void {
@@ -14,6 +26,57 @@ export function runBalanceTests(env: TestEnvironment): void {
 
     it("balance on P", async () => {
       await network.getBalanceOnP(await wallet.getPublicKey());
+    });
+
+    it("balance on P of outputs in several responses", async (t) => {
+      const pAddress = env.getPAddress();
+      const assetId = await getAssetId();
+      const owners = OutputOwners.fromNative([futils.bech32ToBytes(`P-${pAddress}`)]);
+      const utxos: Utxo[] = [];
+      const getUTXOs = mockUtxosOnP(t, utxos);
+
+      // the node returns at most 1024 outputs in one response
+      const cases = [
+        { outputs: 0, requests: 1 },
+        { outputs: 1023, requests: 1 },
+        { outputs: 1024, requests: 2 },
+        { outputs: 2500, requests: 3 },
+      ];
+      for (const { outputs, requests } of cases) {
+        while (utxos.length < outputs) {
+          const amount = BigInt(utxos.length + 1);
+          utxos.push(getUtxo(utxos.length, assetId, new TransferOutput(new BigIntPr(amount), owners)));
+        }
+        const expected = BigInt((outputs * (outputs + 1)) / 2) * BigInt(1e9);
+        getUTXOs.mock.resetCalls();
+        assert.strictEqual(await network.getBalanceOnP(pAddress), expected, `balance of ${outputs} outputs`);
+        assert.strictEqual(getUTXOs.mock.callCount(), requests, `requests for ${outputs} outputs`);
+      }
+    });
+
+    it("balance on P of outputs of different kinds", async (t) => {
+      const pAddress = env.getPAddress();
+      const assetId = await getAssetId();
+      const otherAssetId = new Id(new Uint8Array(32).fill(1));
+      const address = futils.bech32ToBytes(`P-${pAddress}`);
+      const lockTime = BigInt(Math.floor(Date.now() / 1000) + 3600);
+      const owners = OutputOwners.fromNative([address]);
+      const lockedOwners = OutputOwners.fromNative([address], lockTime);
+      const getOutput = (amount: number, owners: OutputOwners) =>
+        new TransferOutput(new BigIntPr(BigInt(amount)), owners);
+      const utxos = [
+        getUtxo(0, assetId, getOutput(1, owners)),
+        // an output that cannot be spent yet
+        getUtxo(1, assetId, getOutput(2, lockedOwners)),
+        // an output that can only be staked for now
+        getUtxo(2, assetId, new pvmSerial.StakeableLockOut(new BigIntPr(lockTime), getOutput(4, owners))),
+        // an output of another asset
+        getUtxo(3, otherAssetId, getOutput(8, owners)),
+      ];
+      mockUtxosOnP(t, utxos);
+
+      // the locked outputs are included in the balance and the other asset is not
+      assert.strictEqual(await network.getBalanceOnP(pAddress), BigInt(7e9));
     });
 
     it("balance wrapped on C", async () => {
@@ -101,6 +164,40 @@ export function runBalanceTests(env: TestEnvironment): void {
       await assert.rejects(network.getBalance(pAddress));
     });
   });
+
+  function getFlarejs(): NetworkCore["flarejs"] {
+    return (network as unknown as { _core: NetworkCore })._core.flarejs;
+  }
+
+  async function getAssetId(): Promise<Id> {
+    return Id.fromString(await getFlarejs().getAssetId());
+  }
+
+  function getUtxo(index: number, assetId: Id, output: TransferOutput | pvmSerial.StakeableLockOut): Utxo {
+    const txId = new Id(new Uint8Array(32));
+    return new Utxo(new avaxSerial.UTXOID(txId, new Int(index)), assetId, output);
+  }
+
+  /**
+   * Replaces the node's P-chain outputs by the given ones for the duration of the test.
+   * As the node, it returns at most 1024 outputs that follow the output given as the start index.
+   */
+  function mockUtxosOnP(t: TestContext, utxos: Utxo[]) {
+    const pvmApi = getFlarejs().pvmApi;
+    type GetUtxos = typeof pvmApi.getUTXOs;
+    const getUTXOs: GetUtxos = async (input) => {
+      const start = input.startIndex ? utxos.findIndex((u) => u.ID() === input.startIndex.utxo) + 1 : 0;
+      const page = utxos.slice(start, start + Math.min(input.limit ?? 1024, 1024));
+      const last = page.length > 0 ? page[page.length - 1].ID() : (input.startIndex?.utxo ?? "");
+      return {
+        utxos: page,
+        numFetched: page.length,
+        endIndex: { address: input.addresses[0], utxo: last },
+        encoding: "hex",
+      };
+    };
+    return t.mock.method(pvmApi, "getUTXOs", getUTXOs);
+  }
 
   async function getSeparateBalances(publicKeyOrCAddress: string, publicKeyOrPAddress: string): Promise<Balance> {
     return {
