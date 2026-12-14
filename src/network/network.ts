@@ -106,13 +106,13 @@ export class Network extends NetworkBased {
   }
 
   /**
-   * Returns balance information related the given public key.
+   * Returns balance information related to the given public key.
    * @param publicKey A public key in hexadecimal encoding.
    * @returns The object of type {@link Balance}.
    */
   async getBalance(publicKey: string): Promise<Balance>;
   /**
-   * Returns balance information related the given pair of addresses.
+   * Returns balance information related to the given pair of addresses.
    * @param cAddress A C-chain address in hexadecimal encoding.
    * @param pAddress A P-chain address in bech32 encoding.
    * @returns The object of type {@link Balance}.
