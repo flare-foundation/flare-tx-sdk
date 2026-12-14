@@ -216,9 +216,18 @@ export class Transactions extends NetworkBased {
     }
 
     let status: TxStatus = { status: "Unknown", reason: "", final: false };
+    // the error of the last status check, if it failed
+    let error: unknown;
     const start = Date.now();
     while (Date.now() - start < this._core.const.txConfirmationTimeout) {
-      status = await this._getTxStatus(txId);
+      try {
+        status = await this._getTxStatus(txId);
+        error = undefined;
+      } catch (e) {
+        // since the transaction is already submitted, an error of the node (e.g., a temporary
+        // failure) does not stop the waiting
+        error = e;
+      }
       if (status.final) {
         break;
       }
@@ -229,10 +238,11 @@ export class Transactions extends NetworkBased {
       await this._core.afterTxConfirmation({ ...submitted, txStatus: status.status === "Committed" });
     }
     if (status.status !== "Committed") {
+      const errorReason = error ? ` (${error instanceof Error ? error.message : String(error)})` : "";
       throw new Error(
         final
           ? `Transaction ${txType} with id ${txId} failed (status ${status.status}${reason ? `: ${reason}` : ""})`
-          : `Transaction ${txType} with id ${txId} not confirmed within timeout (status ${status.status}) and it may still be accepted`
+          : `Transaction ${txType} with id ${txId} not confirmed within timeout (status ${status.status}) and it may still be accepted${errorReason}`
       );
     }
     return true;

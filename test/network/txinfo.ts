@@ -1,9 +1,18 @@
-import { describe, it, before, after } from "node:test";
+import { describe, it, before, after, type TestContext } from "node:test";
 import assert from "node:assert";
 import { ethers } from "ethers";
-import { utils as futils } from "@flarenetwork/flarejs";
+import {
+  avaxSerial,
+  BigIntPr,
+  Id,
+  Int,
+  OutputOwners,
+  TransferOutput,
+  Utxo,
+  utils as futils,
+} from "@flarenetwork/flarejs";
 import type { TestEnvironment } from "./env";
-import type { TestWallet } from "./wallet";
+import { TestDigestWallet, type TestWallet } from "./wallet";
 import {
   Amount,
   type AfterTxConfirmation,
@@ -332,6 +341,78 @@ export function runTransactionInfoTests(env: TestEnvironment): void {
     it("C-chain import transaction", async () => {
       const [, info] = await submitAndGetInfo(() => network.importToC(wallet));
       checkBlockOnC(info);
+    });
+
+    /**
+     * Returns a P-chain transfer from a new account on a network with short confirmation intervals, whose node
+     * provides an output of the account, accepts the transaction without submitting it to the network and
+     * reports the transaction status by the given function of the number of the status check.
+     */
+    async function mockTransferOnP(t: TestContext, getTxStatus: (check: number) => Promise<{ status: string }>) {
+      const constants = core.const.copy();
+      constants.txConfirmationTimeout = 1000;
+      constants.txConfirmationCheckout = 10;
+      const mockedNetwork = new Network(constants);
+      const flarejs = (mockedNetwork as unknown as { _core: NetworkCore })._core.flarejs;
+      const pvmApi = flarejs.pvmApi;
+      const sender = new TestDigestWallet(ethers.Wallet.createRandom().privateKey);
+      const pAddress = mockedNetwork.getPAddress(await sender.getPublicKey());
+
+      const owners = OutputOwners.fromNative([futils.bech32ToBytes(`P-${pAddress}`)]);
+      const output = new TransferOutput(new BigIntPr(BigInt(1e12)), owners);
+      const utxoId = new avaxSerial.UTXOID(new Id(new Uint8Array(32)), new Int(0));
+      const utxo = new Utxo(utxoId, Id.fromString(await flarejs.getAssetId()), output);
+      t.mock.method(pvmApi, "getUTXOs", async (input: Parameters<typeof pvmApi.getUTXOs>[0]) => ({
+        utxos: [utxo],
+        numFetched: 1,
+        endIndex: { address: input.addresses[0], utxo: utxo.ID() },
+        encoding: "hex",
+      }));
+      // the submitted transaction ends with a checksum of 4 bytes
+      t.mock.method(pvmApi, "issueTx", async (input: Parameters<typeof pvmApi.issueTx>[0]) => ({
+        txID: AvaxTx.getTxId(ethers.getBytes(input.tx).slice(0, -4)),
+      }));
+      let checks = 0;
+      const statusMock = t.mock.method(pvmApi, "getTxStatus", async () => ({
+        reason: "",
+        ...(await getTxStatus(checks++)),
+      }));
+
+      const confirmations: boolean[] = [];
+      mockedNetwork.setAfterTxConfirmationCallback(async (data) => {
+        confirmations.push(data.txStatus);
+      });
+      const transfer = () => mockedNetwork.transferOnP(sender, env.getPAddress(1), testAmount);
+      return { transfer, statusMock, confirmations };
+    }
+
+    it("P-chain transaction confirmed after errors of the node", async (t) => {
+      // the first two status checks fail
+      const { transfer, statusMock, confirmations } = await mockTransferOnP(t, async (check) => {
+        if (check < 2) {
+          throw new Error("temporary failure");
+        }
+        return { status: "Committed" };
+      });
+      await transfer();
+      assert.strictEqual(statusMock.mock.callCount(), 3, "incorrect number of status checks");
+      assert.deepStrictEqual(confirmations, [true], "incorrect confirmation status");
+    });
+
+    it("P-chain transaction not confirmed because of errors of the node", async (t) => {
+      // the status checks fail after the first one
+      const { transfer, statusMock, confirmations } = await mockTransferOnP(t, async (check) => {
+        if (check < 1) {
+          return { status: "Processing" };
+        }
+        throw new Error("temporary failure");
+      });
+      await assert.rejects(
+        transfer(),
+        /not confirmed within timeout \(status Processing\) and it may still be accepted \(temporary failure\)$/
+      );
+      assert.ok(statusMock.mock.callCount() > 2, "the status should be checked until the timeout");
+      assert.deepStrictEqual(confirmations, [], "callback after confirmation should not be invoked");
     });
 
     it("info of unknown transactions", async () => {

@@ -22,6 +22,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - EIP1193Wallet.signAndSubmitCTransaction also submits the transaction type and a nonempty access list, and omits the recipient for contract creation and the fee fields not used by the transaction type.
 - The P-chain balance is computed from the unspent outputs.
 
+### Fixed
+
+- P-chain confirmation continues on errors of the node, with the last error in the timeout error.
+
 ## [2.1.1] - 2026-11-17
 
 ### Changed
