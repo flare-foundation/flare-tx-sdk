@@ -238,5 +238,5 @@ export type TransactionInfo = {
 export enum TransactionStatus {
   PENDING = "pending", // submitted but not yet accepted
   SUCCESS = "success", // accepted and executed successfully
-  FAILED = "failed", // accepted but reverted (C-chain), or aborted or dropped (P-chain)
+  FAILED = "failed", // accepted but reverted (C-chain), or aborted (P-chain)
 }

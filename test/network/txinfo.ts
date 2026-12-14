@@ -348,7 +348,10 @@ export function runTransactionInfoTests(env: TestEnvironment): void {
      * provides an output of the account, accepts the transaction without submitting it to the network and
      * reports the transaction status by the given function of the number of the status check.
      */
-    async function mockTransferOnP(t: TestContext, getTxStatus: (check: number) => Promise<{ status: string }>) {
+    async function mockTransferOnP(
+      t: TestContext,
+      getTxStatus: (check: number) => Promise<{ status: string; reason?: string }>
+    ) {
       const constants = core.const.copy();
       constants.txConfirmationTimeout = 1000;
       constants.txConfirmationCheckout = 10;
@@ -413,6 +416,48 @@ export function runTransactionInfoTests(env: TestEnvironment): void {
       );
       assert.ok(statusMock.mock.callCount() > 2, "the status should be checked until the timeout");
       assert.deepStrictEqual(confirmations, [], "callback after confirmation should not be invoked");
+    });
+
+    // the reason of the node that is behind the node that accepted the transaction
+    const dropReason = "failed verification: missing UTXO";
+
+    it("P-chain transaction confirmed after being dropped by the node", async (t) => {
+      // the first two status checks report the transaction as dropped
+      const { transfer, statusMock, confirmations } = await mockTransferOnP(t, async (check) =>
+        check < 2 ? { status: "Dropped", reason: dropReason } : { status: "Committed" }
+      );
+      await transfer();
+      assert.strictEqual(statusMock.mock.callCount(), 3, "incorrect number of status checks");
+      assert.deepStrictEqual(confirmations, [true], "incorrect confirmation status");
+    });
+
+    it("P-chain transaction dropped by the node until the timeout", async (t) => {
+      const { transfer, statusMock, confirmations } = await mockTransferOnP(t, async () => ({
+        status: "Dropped",
+        reason: dropReason,
+      }));
+      await assert.rejects(
+        transfer(),
+        /not confirmed within timeout \(status Dropped: failed verification: missing UTXO\) and it may still be accepted$/
+      );
+      assert.ok(statusMock.mock.callCount() > 2, "the status should be checked until the timeout");
+      assert.deepStrictEqual(confirmations, [], "callback after confirmation should not be invoked");
+    });
+
+    it("info of P-chain transactions by the node's status", async (t) => {
+      const txId = cb58TxId("0x1234");
+      let response = { status: "", reason: "" };
+      t.mock.method(core.flarejs.pvmApi, "getTxStatus", async () => response);
+      const getInfo = async (status: string, reason = "") => {
+        response = { status, reason };
+        return network.getTransactionInfo(txId);
+      };
+      const noHexes = { chain: "P", signedTxHex: null, unsignedTxHex: null };
+      assert.deepStrictEqual(await getInfo("Processing"), { ...noHexes, status: TransactionStatus.PENDING });
+      assert.deepStrictEqual(await getInfo("Aborted"), { ...noHexes, status: TransactionStatus.FAILED });
+      // a dropped transaction may still be accepted
+      assert.strictEqual(await getInfo("Dropped", dropReason), null);
+      assert.strictEqual(await getInfo("Unknown"), null);
     });
 
     it("info of unknown transactions", async () => {

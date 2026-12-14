@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The nonce of a C-chain transaction takes into account the sender's pending transactions.
 - EIP1193Wallet.signAndSubmitCTransaction also submits the transaction type and a nonempty access list, and omits the recipient for contract creation and the fee fields not used by the transaction type.
 - The P-chain balance is computed from the unspent outputs.
+- P-chain confirmation does not end on the Dropped status, since the transaction may still be accepted.
 
 ### Fixed
 

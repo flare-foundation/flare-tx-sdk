@@ -301,7 +301,7 @@ The id is a hexadecimal hash for a C-chain transaction, and a CB58 encoded id fo
 - `chain` the chain of the transaction, `C` or `P` (C-chain export and import transactions are on the C-chain);
 - `unsignedTxHex` the unsigned transaction in the hexadecimal encoding, as in `BeforeTxSignature`;
 - `signedTxHex` the signed transaction in the hexadecimal encoding, as in `BeforeTxSubmission`;
-- `status` the status of the transaction: `pending`, `success` or `failed` (a reverted C-chain transaction, or an aborted or dropped P-chain transaction);
+- `status` the status of the transaction: `pending`, `success` or `failed` (a reverted C-chain transaction or an aborted P-chain transaction);
 - `blockNumber` and `blockTimestamp` (in seconds from unix) of the block that includes the transaction, provided only for C-chain transactions.
 
 The signed transaction returned by the node is checked to have the given id. C-chain export and import transactions are known to the node only once accepted. The properties `unsignedTxHex` and `signedTxHex` of a P-chain transaction are `null` unless the transaction is committed.

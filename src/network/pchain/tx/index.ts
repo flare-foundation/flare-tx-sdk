@@ -141,9 +141,10 @@ export class Transactions extends NetworkBased {
       txStatus = TransactionStatus.SUCCESS;
     } else if (status === "Processing") {
       txStatus = TransactionStatus.PENDING;
-    } else if (status === "Dropped" || status === "Aborted") {
+    } else if (status === "Aborted") {
       txStatus = TransactionStatus.FAILED;
     } else {
+      // a transaction dropped by the node is not known to the node and may still be accepted
       return null;
     }
     // the node provides only committed transactions
@@ -238,24 +239,27 @@ export class Transactions extends NetworkBased {
       await this._core.afterTxConfirmation({ ...submitted, txStatus: status.status === "Committed" });
     }
     if (status.status !== "Committed") {
+      const statusWithReason = `status ${status.status}${reason ? `: ${reason}` : ""}`;
       const errorReason = error ? ` (${error instanceof Error ? error.message : String(error)})` : "";
       throw new Error(
         final
-          ? `Transaction ${txType} with id ${txId} failed (status ${status.status}${reason ? `: ${reason}` : ""})`
-          : `Transaction ${txType} with id ${txId} not confirmed within timeout (status ${status.status}) and it may still be accepted${errorReason}`
+          ? `Transaction ${txType} with id ${txId} failed (${statusWithReason})`
+          : `Transaction ${txType} with id ${txId} not confirmed within timeout (${statusWithReason}) and it may still be accepted${errorReason}`
       );
     }
     return true;
   }
 
   /**
-   * Returns the status of a P-chain transaction. The final statuses are Committed, Dropped (with a
-   * reason) and Aborted; Processing and Unknown mean that the outcome is not known yet.
+   * Returns the status of a P-chain transaction. The final statuses are Committed and Aborted (the latter
+   * only for proposal transactions). The other statuses mean that the outcome is not known yet: Processing,
+   * Unknown, and Dropped (with a reason), which means that the node recently rejected the transaction, but
+   * it may still be accepted (e.g., if the node is behind the other nodes that have the transaction).
    */
   private async _getTxStatus(txId: string): Promise<TxStatus> {
     const response = await this._core.flarejs.pvmApi.getTxStatus({ txID: txId });
     const status = response.status;
-    const final = status === "Committed" || status === "Dropped" || status === "Aborted";
+    const final = status === "Committed" || status === "Aborted";
     return { status, reason: response.reason ?? "", final };
   }
 }
