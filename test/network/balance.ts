@@ -87,6 +87,36 @@ export function runBalanceTests(env: TestEnvironment): void {
       await network.getBalanceStakedOnP(await wallet.getPublicKey());
     });
 
+    it("balance staked on P of validations and delegations", async (t) => {
+      const pAddress = env.getPAddress(0);
+      const otherPAddress = env.getPAddress(1);
+      const validators = [
+        // a validation and a delegation rewarded to the address
+        {
+          weight: 1000,
+          reward: pAddress,
+          delegators: [
+            { weight: 100, reward: pAddress },
+            { weight: 200, reward: otherPAddress },
+          ],
+          listedWithAll: true,
+        },
+        // a delegation rewarded to the address, to a validator rewarded to another address
+        { weight: 2000, reward: otherPAddress, delegators: [{ weight: 30, reward: pAddress }], listedWithAll: true },
+        // a delegation that the node does not list with all validators
+        { weight: 3000, reward: otherPAddress, delegators: [{ weight: 4, reward: pAddress }], listedWithAll: false },
+        // a validator without delegators
+        { weight: 5000, reward: otherPAddress, delegators: [], listedWithAll: true },
+      ];
+      const getCurrentValidators = mockValidatorsOnP(t, validators);
+
+      // a stake is counted for the owner of its reward
+      assert.strictEqual(await network.getBalanceStakedOnP(pAddress), BigInt(1134e9));
+      assert.strictEqual(await network.getBalanceStakedOnP(otherPAddress), BigInt(10200e9));
+      // for each balance, a request for all validators and one for the validator listed without its delegators
+      assert.strictEqual(getCurrentValidators.mock.callCount(), 4);
+    });
+
     it("stakes on P", async () => {
       const publicKey = await wallet.getPublicKey();
       const stakes = await network.getStakesOnP(publicKey);
@@ -197,6 +227,55 @@ export function runBalanceTests(env: TestEnvironment): void {
       };
     };
     return t.mock.method(pvmApi, "getUTXOs", getUTXOs);
+  }
+
+  type MockedValidator = {
+    weight: number;
+    reward: string;
+    delegators: Array<{ weight: number; reward: string }>;
+    listedWithAll: boolean;
+  };
+
+  /**
+   * Replaces the node's current validators by the given ones for the duration of the test.
+   * The delegators of a validator are always listed in the response for its node, and in the response
+   * for all validators only if the validator is marked so.
+   */
+  function mockValidatorsOnP(t: TestContext, validators: MockedValidator[]) {
+    const pvmApi = getFlarejs().pvmApi;
+    type GetCurrentValidators = typeof pvmApi.getCurrentValidators;
+    const owner = (pAddress: string) => ({ locktime: "0", threshold: "1", addresses: [`P-${pAddress}`] });
+    const getValidator = (validator: MockedValidator, index: number, withDelegators: boolean) => {
+      const nodeID = `NodeID-${index}`;
+      const stake = (txID: string, weight: number) => ({
+        txID,
+        nodeID,
+        startTime: "1",
+        endTime: "2",
+        weight: String(weight),
+        potentialReward: "0",
+      });
+      const delegators = validator.delegators.map((d, i) => ({
+        ...stake(`delegator-${index}-${i}`, d.weight),
+        rewardOwner: owner(d.reward),
+      }));
+      return {
+        ...stake(`validator-${index}`, validator.weight),
+        validationRewardOwner: owner(validator.reward),
+        delegationRewardOwner: owner(validator.reward),
+        delegationFee: "10",
+        delegatorCount: String(delegators.length),
+        delegators: withDelegators ? delegators : undefined,
+      };
+    };
+    const getCurrentValidators: GetCurrentValidators = async (input) => {
+      const nodeIDs = input?.nodeIDs;
+      const response = validators
+        .map((v, i) => (nodeIDs ? getValidator(v, i, true) : getValidator(v, i, v.listedWithAll)))
+        .filter((v) => !nodeIDs || nodeIDs.includes(v.nodeID));
+      return { validators: response } as unknown as Awaited<ReturnType<GetCurrentValidators>>;
+    };
+    return t.mock.method(pvmApi, "getCurrentValidators", getCurrentValidators);
   }
 
   async function getSeparateBalances(publicKeyOrCAddress: string, publicKeyOrPAddress: string): Promise<Balance> {

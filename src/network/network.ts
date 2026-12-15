@@ -259,7 +259,8 @@ export class Network extends NetworkBased {
   }
 
   /**
-   * Returns balance staked on the P-chain.
+   * Returns balance staked on the P-chain, i.e., the sum of the current stakes
+   * where the reward owner is identified by the given public key or address.
    * @param publicKeyOrAddress A public key in hexadecimal encoding or a P-chain address in bech32 encoding.
    * @returns The balance in wei corresponding to the public key or address.
    */
