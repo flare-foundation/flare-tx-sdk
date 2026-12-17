@@ -223,6 +223,8 @@ To track the process of signing and submitting of transactions to the network, t
 
 The first three callbacks return a `Boolean` and can be used to stop the transaction execution, e.g. if the tool is used only for transaction generation for offline signing. Note, however, that certain processes consist of several consecutive transactions that may depend on each other, and stopping a transaction may result in the failure of subsequent actions.
 
+The callback objects of a transaction share the property `txRequestId` that identifies the signature request, e.g. to match the callbacks when several actions are executed concurrently. It is the digest of the unsigned transaction prepared by the SDK, i.e., the hash that is signed: keccak256 of `unsignedTxHex` of `BeforeTxSignature` for C-chain transactions, and sha256 of it for P-chain transactions and C-chain export and import transactions. Note that identical transactions prepared before the previous one is accepted (e.g., with the same nonce on the C-chain) have the same request id.
+
 ### Before transaction signature
 
 If set, the function of type `BeforeTxSignatureCallback` is called prior to each signature request on the wallet object. To set the callback, use
@@ -231,7 +233,8 @@ network.setBeforeTxSignatureCallback(async (data: BeforeTxSignature) => { return
 ```
 The object of type `BeforeTxSignature` contains the properties:
 - `txType` the [code](src/network/txtype.ts) of the transaction type;
-- `unsignedTxHex` the unsigned transaction in the hexadecimal encoding;
+- `txRequestId` the id of the signature request;
+- `unsignedTxHex` the unsigned transaction prepared by the SDK in the hexadecimal encoding;
 - `verificationQRCode` the QR code in data URL format that can be used to verify the unsigned transaction using the Flare Transaction Verifier mobile app, or `null` if the transaction could not be encoded in a QR code (e.g., because it is too large).
 
 The property `unsignedTxHex` can be used to decode and verify the transaction (see e.g. [Flare: Transaction verification library](https://github.com/flare-foundation/flare-tx-verifier-lib)).
@@ -246,8 +249,10 @@ network.setBeforeTxSubmissionCallback(async (data: BeforeTxSubmission) => { retu
 ```
 The object of type `BeforeTxSubmission` contains the properties:
 - `txType` the [code](src/network/txtype.ts) of the transaction type;
+- `txRequestId` the id of the signature request;
+- `unsignedTxHex` the unsigned transaction in the hexadecimal encoding (the one prepared by the SDK);
 - `signedTxHex` the signed transaction in the hexadecimal encoding;
-- `txId` the id of the signed transaction in the hexadecimal encoding.
+- `txId` the id of the signed transaction (hexadecimal for C-chain transactions, and CB58 for P-chain transactions and C-chain export and import transactions).
 
 Normally, the callback should return `true`, which grants the permission to submit the transaction to the network. If it returns `false`, the transaction is not submitted.
 
@@ -261,9 +266,15 @@ network.setAfterTxSubmissionCallback(async (data: AfterTxSubmission) => { return
 ```
 The object of type `AfterTxSubmission` contains the properties:
 - `txType` the [code](src/network/txtype.ts) of the transaction type;
-- `txId` the id of the submitted transaction in the hexadecimal encoding.
+- `txRequestId` the id of the signature request;
+- `unsignedTxHex` the unsigned part of the submitted transaction in the hexadecimal encoding;
+- `signedTxHex` the submitted transaction in the hexadecimal encoding;
+- `txId` the id of the submitted transaction (hexadecimal for C-chain transactions, and CB58 for P-chain transactions and C-chain export and import transactions);
+- `txChangedFromRequest` true if `unsignedTxHex` differs from the requested unsigned transaction (`unsignedTxHex` of `BeforeTxSignature`).
 
 Normally, the callback should return `true`, which signals that the confirmation of the transaction on the network is to be awaited before proceeding. If it returns `false`, the confirmation is not awaited.
+
+When the function `signAndSubmitCTransaction` is used as the wallet's signing function, the wallet may change the transaction before signing it, e.g. the nonce or the fees, in which case `txChangedFromRequest` is true. The SDK waits until the submitted transaction is known to the node (within the confirmation timeout) and checks that its chain id, signer, recipient, value and data are the requested ones, that no authorization list (EIP-7702) is added and that it was not submitted before the request (by its nonce), before invoking this callback. The time spent in this callback does not count towards the confirmation timeout. If the transaction is not found or does not match, an error is thrown and no further callbacks are invoked.
 
 ### After transaction confirmation
 
@@ -273,8 +284,27 @@ network.setAfterTxConfirmationCallback(async (data: AfterTxConfirmation) => { //
 ```
 The object of type `AfterTxConfirmation` contains the properties:
 - `txType` the [code](src/network/txtype.ts) of the transaction type;
-- `txId` the id of the submitted transaction in the hexadecimal encoding;
+- `txRequestId` the id of the signature request;
+- `unsignedTxHex` the unsigned part of the submitted transaction in the hexadecimal encoding;
+- `signedTxHex` the submitted transaction in the hexadecimal encoding;
+- `txId` the id of the submitted transaction (hexadecimal for C-chain transactions, and CB58 for P-chain transactions and C-chain export and import transactions);
+- `txChangedFromRequest` true if `unsignedTxHex` differs from the requested unsigned transaction (`unsignedTxHex` of `BeforeTxSignature`);
 - `txStatus` the status of the transaction: true if accepted and false if rejected.
+
+### Transaction information
+
+The information on a transaction can be obtained by its id, e.g. to check that the transaction included in the chain matches the one presented in the callbacks above:
+```typescript
+let info = await network.getTransactionInfo(txId)
+```
+The id is a hexadecimal hash for a C-chain transaction, and a CB58 encoded id for a P-chain transaction or a C-chain export or import transaction. The method returns `null` if the node does not know the transaction, and otherwise an object of type [`TransactionInfo`](src/network/iotype.ts) with the properties:
+- `chain` the chain of the transaction, `C` or `P` (C-chain export and import transactions are on the C-chain);
+- `unsignedTxHex` the unsigned transaction in the hexadecimal encoding, as in `BeforeTxSignature`;
+- `signedTxHex` the signed transaction in the hexadecimal encoding, as in `BeforeTxSubmission`;
+- `status` the status of the transaction: `pending`, `success` or `failed` (a reverted C-chain transaction or an aborted P-chain transaction);
+- `blockNumber` and `blockTimestamp` (in seconds from unix) of the block that includes the transaction, provided only for C-chain transactions.
+
+The signed transaction returned by the node is checked to have the given id. C-chain export and import transactions are known to the node only once accepted. The properties `unsignedTxHex` and `signedTxHex` of a P-chain transaction are `null` unless the transaction is committed.
 
 ## Background
 
@@ -299,6 +329,14 @@ The information on wallet balance can be obtained by
 ```typescript
 let balance = await network.getBalance(publicKey)
 ```
+or, if the public key is not known, from the C-chain and P-chain addresses by
+```typescript
+let balance = await network.getBalance(cAddress, pAddress)
+```
+Here `cAddress` is a C-chain address in hexadecimal encoding and `pAddress` is a P-chain address of the network in bech32 encoding (with or without the prefix `P-`). An error is thrown if any of the two addresses is not valid. A single input is always considered to be a public key, so an address cannot be given alone.
+
+The two addresses are not checked to belong to the same public key (this cannot be done without the public key). The properties `availableOnC` and `wrappedOnC` described below are those of `cAddress`, and all the other properties are those of `pAddress`.
+
 The resulting object `balance` is of type [`Balance`](src/network/iotype.ts) and has the following properties:
 - `availableOnC` The balance available on the C-chain;
 - `availableOnP` The balance available on the P-chain;
@@ -899,6 +937,12 @@ The class [`EIP1193Wallet`](./src/wallet/eip1193/wallet.ts) implements the follo
 - `getPublicKey`
 - `signEthMessage`
 - `signAndSubmitCTransaction`
+
+The function `signAndSubmitCTransaction` submits the transaction with the request `eth_sendTransaction`, whose transaction fields are obtained by the static function
+```typescript
+let params = EIP1193Wallet.getSendTransactionParams(unsignedTxHex, from)
+```
+which can also be used when implementing a custom wallet with the function `signAndSubmitCTransaction`. It converts an unsigned C-chain transaction (of type 0, 1 or 2) to the fields `from`, `to`, `gas`, `value`, `data`, `chainId`, `type`, the fee fields of the transaction type and a nonempty `accessList`, with quantities in the hexadecimal encoding. The nonce is not included, since such wallets keep track of the nonces of their accounts, including the transactions not yet known to the network.
 
 ### Ledger wallet
 

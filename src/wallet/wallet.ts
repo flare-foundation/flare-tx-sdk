@@ -36,6 +36,11 @@ export interface Wallet {
    * Signs and submits a C-chain (Ethereum Virtual Machine) transaction.
    * @param tx Unsigned C-chain (EVM) transaction in hexadecimal encoding.
    * @returns The transaction id in hexadecimal encoding.
+   * @remarks The wallet may change the nonce, the gas limit, the fees, the transaction type and the access
+   * list of the transaction, but not its chain id, signer, recipient, value and data, and it may not add
+   * an authorization list (EIP-7702). The submitted transaction must become known to the network's node
+   * (see `rpc` of the network constants) within the confirmation timeout, and it must be submitted after
+   * this function is called (the id of a transaction submitted earlier is rejected).
    */
   signAndSubmitCTransaction?(tx: string): Promise<string>;
 

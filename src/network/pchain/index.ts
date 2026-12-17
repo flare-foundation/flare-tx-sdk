@@ -13,8 +13,7 @@ export class PChain extends NetworkBased {
   tx: Transactions;
 
   async getBalance(pAddress: string): Promise<bigint> {
-    const response = await this._core.flarejs.pvmApi.getBalance({ addresses: [`P-${pAddress}`] });
-    return response.balance * BigInt(1e9);
+    return this._core.flarejs.getPBalance(pAddress);
   }
 
   async getBalanceNotImportedToP(pAddress: string): Promise<bigint> {
@@ -39,8 +38,8 @@ export class PChain extends NetworkBased {
   }
 
   async getStakedBalance(pAddress: string): Promise<bigint> {
-    const response = await this._core.flarejs.pvmApi.getStake({ addresses: [`P-${pAddress}`] });
-    return BigInt(response.staked) * BigInt(1e9);
+    const stakes = await this.getStakesOf(pAddress);
+    return stakes.reduce((sum, s) => sum + s.amount, BigInt(0));
   }
 
   async getStakes(nodeId?: string): Promise<Array<Stake>> {

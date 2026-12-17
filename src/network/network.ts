@@ -27,9 +27,12 @@ import type {
   SafeSmartAccount,
   Stake,
   StakeLimits,
+  TransactionInfo,
 } from "./iotype";
 import type { FlareContract } from "./contract";
 import { Utils } from "./utils";
+import { AvaxTx } from "./avax";
+import { ethers } from "ethers";
 
 /**
  * The main class used for interaction with the Flare network.
@@ -103,13 +106,35 @@ export class Network extends NetworkBased {
   }
 
   /**
-   * Returns balance information related the given public key.
+   * Returns balance information related to the given public key.
    * @param publicKey A public key in hexadecimal encoding.
    * @returns The object of type {@link Balance}.
    */
-  async getBalance(publicKey: string): Promise<Balance> {
-    const cAddress = Account.getCAddress(publicKey);
-    const pAddress = Account.getPAddress(publicKey, this._core.hrp);
+  async getBalance(publicKey: string): Promise<Balance>;
+  /**
+   * Returns balance information related to the given pair of addresses.
+   * @param cAddress A C-chain address in hexadecimal encoding.
+   * @param pAddress A P-chain address in bech32 encoding.
+   * @returns The object of type {@link Balance}.
+   * @remarks The addresses are not checked to belong to the same public key.
+   */
+  async getBalance(cAddress: string, pAddress: string): Promise<Balance>;
+  async getBalance(publicKeyOrCAddress: string, pAddressOrNone?: string): Promise<Balance> {
+    let cAddress: string;
+    let pAddress: string;
+    if (pAddressOrNone === undefined) {
+      cAddress = Account.getCAddress(publicKeyOrCAddress);
+      pAddress = Account.getPAddress(publicKeyOrCAddress, this._core.hrp);
+    } else {
+      if (!Account.isCAddress(publicKeyOrCAddress)) {
+        throw new Error(`Invalid C-chain address ${publicKeyOrCAddress}`);
+      }
+      if (!Account.isPAddress(pAddressOrNone, this._core.hrp)) {
+        throw new Error(`Invalid P-chain address ${pAddressOrNone}`);
+      }
+      cAddress = publicKeyOrCAddress;
+      pAddress = Account.normalizePAddress(pAddressOrNone, this._core.hrp);
+    }
 
     const availableOnC = await this._cchain.getBalance(cAddress);
     const availableOnP = await this._pchain.getBalance(pAddress);
@@ -234,7 +259,8 @@ export class Network extends NetworkBased {
   }
 
   /**
-   * Returns balance staked on the P-chain.
+   * Returns balance staked on the P-chain, i.e., the sum of the current stakes
+   * where the reward owner is identified by the given public key or address.
    * @param publicKeyOrAddress A public key in hexadecimal encoding or a P-chain address in bech32 encoding.
    * @returns The balance in wei corresponding to the public key or address.
    */
@@ -1380,6 +1406,26 @@ export class Network extends NetworkBased {
    */
   async getCurrentBlockOnC(): Promise<number> {
     return this._cchain.getCurrentBlock();
+  }
+
+  /**
+   * Returns information on a transaction on the C-chain or the P-chain.
+   * @param txId The transaction id: a hexadecimal hash for a C-chain transaction, or a CB58 encoded
+   * id for a P-chain transaction or a C-chain export or import transaction.
+   * @returns The object of type {@link TransactionInfo}, or `null` if the node does not know the transaction.
+   * @remarks The signed transaction provided by the node is checked to have the id `txId`.
+   * C-chain export and import transactions are provided only once accepted, and P-chain transactions only
+   * once committed (the properties `signedTxHex` and `unsignedTxHex` are `null` for other P-chain transactions).
+   * Block information is provided only for C-chain transactions.
+   */
+  async getTransactionInfo(txId: string): Promise<TransactionInfo | null> {
+    if (typeof txId === "string" && ethers.isHexString(txId, 32)) {
+      return this._cchain.tx.getEvmTransactionInfo(txId);
+    } else if (typeof txId === "string" && AvaxTx.isTxId(txId)) {
+      return (await this._pchain.tx.getTransactionInfo(txId)) ?? (await this._cchain.tx.getAtomicTransactionInfo(txId));
+    } else {
+      throw new Error("The parameter txId should be a transaction id in hexadecimal (C-chain) or CB58 encoding");
+    }
   }
 
   /**

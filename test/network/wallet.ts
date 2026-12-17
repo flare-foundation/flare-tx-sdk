@@ -84,6 +84,35 @@ export class TestEvmSubmitTransactionWallet extends TestWallet {
   }
 }
 
+export class TestModifyingEvmSubmitTransactionWallet extends TestEvmSubmitTransactionWallet {
+  constructor(privateKey: string, modify: (tx: Transaction) => void) {
+    super(privateKey);
+    this._modify = modify;
+  }
+
+  private _modify: (tx: Transaction) => void;
+
+  getDescription(): string {
+    return "a wallet that implements the function `signAndSubmitCTransaction` and modifies the transaction";
+  }
+
+  async signAndSubmitCTransaction(tx: string): Promise<string> {
+    const txObj = Transaction.from(tx);
+    this._modify(txObj);
+    return super.signAndSubmitCTransaction(txObj.unsignedSerialized);
+  }
+}
+
+export class TestNonSubmittingEvmSubmitTransactionWallet extends TestEvmSubmitTransactionWallet {
+  getDescription(): string {
+    return "a wallet that implements the function `signAndSubmitCTransaction` but does not submit the transaction";
+  }
+
+  async signAndSubmitCTransaction(_tx: string): Promise<string> {
+    return ethers.hexlify(ethers.randomBytes(32));
+  }
+}
+
 export class TestAvaxTransactionWallet extends TestWallet {
   getDescription(): string {
     return "a wallet that implements the function `signPTransaction`";

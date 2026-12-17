@@ -1,4 +1,7 @@
-import { Context, evm, pvm, info } from "@flarenetwork/flarejs";
+import { Context, evm, pvm, info, type Utxo, utils as futils } from "@flarenetwork/flarejs";
+
+/** The maximal number of outputs returned by the node in one response */
+const UTXO_PAGE_SIZE = 1024;
 
 export class Flarejs {
   constructor(rpc: string, hrp: string) {
@@ -56,6 +59,41 @@ export class Flarejs {
   async getAssetId(): Promise<string> {
     await this._initContext();
     return this._context.avaxAssetID;
+  }
+
+  async getPUtxos(pAddress: string): Promise<Array<Utxo>> {
+    const addresses = [`P-${pAddress}`];
+    const utxos = new Map<string, Utxo>();
+    let startIndex: { address: string; utxo: string } | undefined;
+    while (true) {
+      const page = await this.pvmApi.getUTXOs({ addresses, limit: UTXO_PAGE_SIZE, startIndex });
+      const count = utxos.size;
+      for (const utxo of page.utxos) {
+        utxos.set(utxo.ID(), utxo);
+      }
+      // a page that is not full is the last one, and a page without new outputs
+      // (not expected from the node) must not lead to an endless loop
+      if (page.utxos.length < UTXO_PAGE_SIZE || utxos.size === count) {
+        break;
+      }
+      startIndex = page.endIndex;
+    }
+    return [...utxos.values()];
+  }
+
+  async getPBalance(pAddress: string): Promise<bigint> {
+    const assetId = await this.getAssetId();
+    let balance = BigInt(0);
+    for (const utxo of await this.getPUtxos(pAddress)) {
+      if (utxo.getAssetId() !== assetId) {
+        continue;
+      }
+      const out = utxo.output;
+      if (futils.isTransferOut(out) || futils.isStakeableLockOut(out)) {
+        balance += out.amount();
+      }
+    }
+    return balance * BigInt(1e9);
   }
 
   async getBaseTxFee(): Promise<bigint> {

@@ -101,7 +101,8 @@ export class Evm extends NetworkBased {
   protected async _getEip1559TxParams(sender: string): Promise<Eip1559TxParams> {
     const type = 2;
     const chainId = await this._core.getCChainId();
-    const nonce = await this._core.ethers.getTransactionCount(sender);
+    // pending transactions are taken into account, so that a transaction is not replaced unintentionally
+    const nonce = await this._core.ethers.getTransactionCount(sender, "pending");
     const feeData = await this._core.ethers.getFeeData();
     let maxFeePerGas = this._core.const.evmMaxFeePerGas;
     if (feeData.maxFeePerGas) {
